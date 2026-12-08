@@ -1,0 +1,9 @@
+{
+  "project": "○○지구 배수로 정비공사",
+  "load_type": "rail",
+  "H": 3.5, "t_top": 0.25, "t_bot": 0.4, "B": 2.6, "toe": 0.3, "D": 0.4, "length": 2.0,
+  "fck": 35, "fy": 400,
+  "gamma": 19, "phi": 30, "c": 0, "qa": 250, "mu": 0.55, "q": 25, "hw": 0, "kh": 0.11,
+  "stem_bar": "D22", "stem_spacing": 200, "heel_bar": "D22", "heel_spacing": 200,
+  "toe_bar": "D16", "toe_spacing": 200, "dist_bar": "D13", "dist_spacing": 250
+}
