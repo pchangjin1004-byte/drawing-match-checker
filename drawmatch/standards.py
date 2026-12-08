@@ -1,0 +1,142 @@
+"""도면 표준(작도 규칙)과 프로파일 병합.
+
+우선순위: 프로젝트 지시사항 > 학습된 도면 규칙 > 기본 표준.
+모든 치수 관련 값은 '출력(종이) 기준 mm' 이며, 모형공간 값은 축척(DIMSCALE)을 곱해 쓴다.
+"""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+# 기본 표준 — 사내 공통 치수 규칙
+DEFAULT_STANDARD: dict[str, Any] = {
+    "scale": 40,                 # 1:40 -> DIMSCALE 40
+    "dim": {
+        "style_name": "DM-STD",
+        "arrow": "DOT",          # 치수선 끝 표시: 점
+        "arrow_size": 1.0,       # mm
+        "text_height": 2.0,      # 치수 문자 높이 mm
+        "ext_offset": 1.0,       # 치수보조선 띄움 (외형선에서) mm
+        "ext_extend": 2.0,       # 치수보조선 연장 (치수선 밖) mm
+        "row_spacing": 7.0,      # 치수선 여러 줄 간격 mm
+        "first_offset": 10.0,    # 외형선 ~ 첫 치수선 거리 mm
+        "text_gap": 0.8,         # 치수선~문자 간격 mm
+        "decimals": 0,
+    },
+    "text": {
+        "font": "NanumGothic.ttf",
+        "style_name": "DM-TEXT",
+        "title_height": 5.0,
+        "note_height": 2.5,
+        "label_height": 3.0,
+        "width_factor": 0.9,
+    },
+    "layers": {
+        "OUTLINE": {"color": 7, "lineweight": 50},
+        "REBAR": {"color": 1, "lineweight": 35},
+        "DIM": {"color": 3, "lineweight": 18},
+        "TEXT": {"color": 2, "lineweight": 18},
+        "CENTER": {"color": 4, "lineweight": 13, "linetype": "CENTER"},
+        "HATCH": {"color": 8, "lineweight": 13},
+        "TABLE": {"color": 7, "lineweight": 18},
+        "BORDER": {"color": 7, "lineweight": 50},
+    },
+    "rebar": {
+        "cover_soil": 80.0,      # 흙에 접하는 면 피복 mm
+        "cover_exposed": 50.0,   # 노출면 피복 mm
+        "dot_radius": 0.6,       # 배력철근 점 반지름 (출력 mm)
+    },
+    "sheet": {"size": "A3", "width": 420.0, "height": 297.0, "margin": 10.0},
+}
+
+# 각 키의 의미(대시보드/적용률 리포트 표시용)
+RULE_LABELS = {
+    "scale": "도면 축척",
+    "dim.arrow": "치수선 끝 표시",
+    "dim.arrow_size": "끝 표시 크기",
+    "dim.text_height": "치수 문자 높이",
+    "dim.ext_offset": "치수보조선 띄움",
+    "dim.ext_extend": "치수보조선 연장",
+    "dim.row_spacing": "치수선 줄 간격",
+    "dim.first_offset": "첫 치수선 거리",
+    "dim.decimals": "치수 소수자리",
+    "dim.text_gap": "치수선-문자 간격",
+    "dim.style_name": "치수 스타일 이름",
+    "text.font": "글꼴",
+    "text.label_height": "라벨 문자 높이",
+    "text.width_factor": "문자 폭 비율",
+    "rebar.dot_radius": "배력철근 점 반지름",
+    "text.note_height": "주기 문자 높이",
+    "text.title_height": "제목 문자 높이",
+    "rebar.cover_soil": "피복(흙 접함)",
+    "rebar.cover_exposed": "피복(노출)",
+}
+
+
+def deep_merge(base: dict, override: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (override or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def flatten(d: dict, prefix: str = "") -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in d.items():
+        key = f"{prefix}{k}"
+        if isinstance(v, dict) and k != "layers":
+            out.update(flatten(v, key + "."))
+        else:
+            out[key] = v
+    return out
+
+
+def set_path(d: dict, path: str, value: Any) -> None:
+    parts = path.split(".")
+    cur = d
+    for p in parts[:-1]:
+        cur = cur.setdefault(p, {})
+    cur[parts[-1]] = value
+
+
+class Profile:
+    """학습/지시사항이 반영된 작도 프로파일."""
+
+    def __init__(self, learned: dict | None = None, instructions: dict | None = None,
+                 meta: dict | None = None):
+        self.learned = learned or {}
+        self.instructions = instructions or {}
+        self.meta = meta or {}
+
+    @property
+    def rules(self) -> dict:
+        return deep_merge(deep_merge(DEFAULT_STANDARD, self.learned), self.instructions)
+
+    def source_of(self, path: str) -> str:
+        if path in flatten(self.instructions):
+            return "지시사항"
+        if path in flatten(self.learned):
+            return "학습"
+        return "기본표준"
+
+    def to_dict(self) -> dict:
+        return {"learned": self.learned, "instructions": self.instructions, "meta": self.meta}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Profile":
+        return cls(d.get("learned"), d.get("instructions"), d.get("meta"))
+
+    def save(self, path: str | Path) -> None:
+        Path(path).write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), "utf-8")
+
+    @classmethod
+    def load(cls, path: str | Path) -> "Profile":
+        p = Path(path)
+        if not p.exists():
+            return cls()
+        return cls.from_dict(json.loads(p.read_text("utf-8")))
