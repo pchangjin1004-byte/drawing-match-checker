@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass, field
 
-from .common import GAMMA_W, LOAD_FACTORS, REBAR, CalcReport, design_flexure, k0_jaky
+from .common import validate_input, GAMMA_W, LOAD_FACTORS, REBAR, CalcReport, design_flexure, k0_jaky
 from .frame import Frame, member_extremes
 
 SITE_DEPENDENT = {
@@ -91,6 +91,9 @@ def _solve(inp: PCBoxInput, w_top: float, w_bot: float, p_t: float, p_b: float, 
 
 
 def calc_pcbox(inp: PCBoxInput) -> dict:
+    validate_input(inp, [
+        (inp.haunch < min(inp.Wi, inp.Hi) / 2, "헌치는 내폭·내공높이의 1/2 미만"),
+    ])
     rep = CalcReport("pcbox", f"PC 박스 구조계산서 — {inp.project}", inputs=asdict(inp))
     lf = LOAD_FACTORS[inp.load_type]
     rep.needs_input = [v for k, v in SITE_DEPENDENT.items() if k not in inp.confirmed]

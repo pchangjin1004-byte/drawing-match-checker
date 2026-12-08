@@ -9,8 +9,8 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass, field
 
-from .common import LOAD_FACTORS, REBAR, STABILITY_CRITERIA, CalcReport, design_flexure
-from .piles import helical_checks
+from .common import validate_input, LOAD_FACTORS, REBAR, STABILITY_CRITERIA, CalcReport, design_flexure
+from .piles import _helical_input_checks, helical_checks
 
 SITE_DEPENDENT = {
     "M0": "전철주 반력 모멘트 M0", "H0": "전철주 반력 수평력 H0", "wind": "설계 풍압",
@@ -85,6 +85,11 @@ def kp_rankine(phi_deg: float) -> float:
 
 
 def calc_cpole(inp: CPoleInput) -> dict:
+    validate_input(inp, [
+        (not inp.use_helical or inp.hp_edge < inp.B / 2, "말뚝 중심이 기초 폭 밖 (끝단~말뚝 중심 < B/2)"),
+        (not inp.use_helical or inp.hp_count >= 2, "헬리컬파일은 2본 이상"),
+        (inp.passive_ratio <= 1, "수동토압 감소계수는 0~1"),
+    ] + _helical_input_checks(inp))
     rep = CalcReport("cpole", f"전철주 기초 구조계산서 — {inp.project}", inputs=asdict(inp))
     lf = LOAD_FACTORS[inp.load_type]
     rep.needs_input = [v for k, v in SITE_DEPENDENT.items() if k not in inp.confirmed]

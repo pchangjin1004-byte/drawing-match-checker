@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .common import CalcReport
+from .common import CalcReport, validate_input
 from .lwall import LWallInput, calc_lwall
-from .piles import helical_checks
+from .piles import _helical_input_checks, helical_checks
 
 PLATFORM_LABEL = {"low": "저상홈", "high": "고상홈"}
 
@@ -51,6 +51,9 @@ class PlatformInput(LWallInput):
 
 
 def calc_platform(inp: PlatformInput) -> dict:
+    validate_input(inp, [
+        (not inp.use_helical or inp.hp_edge < inp.B / 2, "말뚝 중심이 저판 폭 밖 (끝단~말뚝 중심 < B/2)"),
+    ] + _helical_input_checks(inp))
     r = calc_lwall(inp)
     label = PLATFORM_LABEL.get(inp.platform_type, "승강장")
     r["kind"] = "platform"

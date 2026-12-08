@@ -114,3 +114,25 @@ def test_pipeline_100_percent(tmp_path, kind):
     assert s["match"]["rate"] == 100.0, [i for i in s["match"]["items"] if not i["ok"]]
     assert (tmp_path / kind / s["files"]["dxf"]).exists()
     assert s["quantities"]["total"] > 0
+
+
+@pytest.mark.parametrize("kind,bad", [
+    ("lwall", {"H": 0}), ("lwall", {"t_top": 0.9, "t_bot": 0.5}), ("uflume", {"W_in": -1}),
+    ("pcbox", {"haunch": 5.0}), ("vwall", {"phi": 60}), ("cpole", {"hp_count": 1}),
+    ("walkway", {"main_bar": "D99"}), ("platform", {"load_type": "air"}),
+])
+def test_bad_input_gives_clear_message(kind, bad):
+    Inp, fn = CALCULATORS[kind]
+    with pytest.raises(ValueError, match="입력값 오류"):
+        fn(Inp.from_dict(bad))
+
+
+def test_instruction_layer_map_creates_layer(tmp_path):
+    import ezdxf
+    from drawmatch.learn import build_profile
+    prof, _ = build_profile([], "치수 레이어 = D-DIM")
+    s = run_project("lwall", {}, tmp_path, total_length_m=10, preview=False, profile=prof)
+    doc = ezdxf.readfile(tmp_path / s["files"]["dxf"])
+    assert "D-DIM" in doc.layers
+    assert any(e.dxf.layer == "D-DIM" for e in doc.modelspace().query("DIMENSION"))
+    assert s["compliance"]["rate"] == 100.0

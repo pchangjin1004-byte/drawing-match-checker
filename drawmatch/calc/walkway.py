@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
-from .common import LOAD_FACTORS, REBAR, CalcReport, design_flexure
+from .common import validate_input, LOAD_FACTORS, REBAR, CalcReport, design_flexure
 
 SITE_DEPENDENT = {
     "q_crowd": "군집하중", "Ta": "앵커 허용인장력 (제품)", "Va": "앵커 허용전단력 (제품)",
@@ -55,6 +55,12 @@ class WalkwayInput:
 
 
 def calc_walkway(inp: WalkwayInput) -> dict:
+    validate_input(inp, [
+        (inp.t_tip <= inp.t_root, "끝단 두께는 고정단 두께 이하"),
+        (inp.t_root < inp.back_h, "고정단 두께는 부착판 높이보다 작아야 함"),
+        (inp.anchor_z <= inp.back_h - 0.13, "앵커 상하 간격은 부착판 높이 - 0.13 m 이하"),
+        (inp.n_anchor >= 2, "앵커는 2본 이상 (상·하 2열)"),
+    ])
     rep = CalcReport("walkway", f"안전점검로 구조계산서 — {inp.project}", inputs=asdict(inp))
     lf = LOAD_FACTORS[inp.load_type]
     rep.needs_input = [v for k, v in SITE_DEPENDENT.items() if k not in inp.confirmed]

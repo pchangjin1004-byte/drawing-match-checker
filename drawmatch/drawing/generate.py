@@ -45,7 +45,9 @@ class Drafter:
 
     # ------------------------------------------------------------ setup
     def _setup_layers(self):
-        for name, a in self.r["layers"].items():
+        lm = self.r.get("layer_map", {})
+        for logical, a in self.r["layers"].items():
+            name = lm.get(logical, logical)  # 학습/지시된 실제 레이어 이름으로 생성
             if name in self.doc.layers:
                 continue
             attrs = {"color": a.get("color", 7), "lineweight": a.get("lineweight", 25)}

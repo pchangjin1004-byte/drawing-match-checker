@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
-from .common import (GAMMA_W, LOAD_FACTORS, REBAR, CalcReport, design_flexure, k0_jaky,
+from .common import (validate_input, GAMMA_W, LOAD_FACTORS, REBAR, CalcReport, design_flexure, k0_jaky,
                      lateral_pressure)
 
 SITE_DEPENDENT = {
@@ -52,6 +52,7 @@ class UFlumeInput:
 
 
 def calc_uflume(inp: UFlumeInput) -> dict:
+    validate_input(inp)
     rep = CalcReport("uflume", f"U형 수로 구조계산서 — {inp.project}", inputs=asdict(inp))
     lf = LOAD_FACTORS[inp.load_type]
     B = inp.W_in + 2 * inp.tw

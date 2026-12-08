@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
-from .common import LOAD_FACTORS, REBAR, CalcReport, design_flexure, ka_rankine, lateral_pressure
+from .common import validate_input, LOAD_FACTORS, REBAR, CalcReport, design_flexure, ka_rankine, lateral_pressure
 from .piles import E_STEEL, H_PILES, chang_free_head, kh_from_n
 
 SITE_DEPENDENT = {
@@ -52,6 +52,11 @@ class VWallInput:
 
 
 def calc_vwall(inp: VWallInput) -> dict:
+    validate_input(inp, [
+        (inp.panel_embed < inp.De, "벽판 근입은 H-PILE 근입깊이보다 작아야 함"),
+        (inp.pile in H_PILES, f"H-PILE 규격 '{inp.pile}' 없음 ({', '.join(H_PILES)})"),
+        (inp.spacing * 1000 > H_PILES.get(inp.pile, (0,) * 6)[5], "H-PILE 간격이 플랜지 폭보다 작음"),
+    ])
     rep = CalcReport("vwall", f"직벽식 옹벽 구조계산서 — {inp.project}", inputs=asdict(inp))
     lf = LOAD_FACTORS[inp.load_type]
     rep.needs_input = [v for k, v in SITE_DEPENDENT.items() if k not in inp.confirmed]

@@ -9,6 +9,7 @@ import shutil
 from dataclasses import asdict
 from pathlib import Path
 
+import numpy as np
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 
@@ -151,6 +152,8 @@ def api_run(payload: dict = Body(...)):
                         float(payload.get("total_length", 20)), payload.get("prices"))
     except ValueError as e:
         raise HTTPException(400, str(e))
+    except (ArithmeticError, np.linalg.LinAlgError, TypeError) as e:
+        raise HTTPException(400, f"입력값으로 계산할 수 없습니다 ({type(e).__name__}: {e}) — 입력값을 확인하세요")
     s["id"] = pid
     return s
 

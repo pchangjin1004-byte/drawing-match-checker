@@ -155,3 +155,20 @@ HELICAL_FIELDS = {
     "hp_helix_spacing": 1.0, "hp_length": 6.0, "hp_head_depth": 0.0, "hp_disp_limit": 15.0,
     "hp_gwl_depth": 0.0,   # 지표면에서 지하수위 깊이 m (0 = 지하수 없음)
 }
+
+
+def _helical_input_checks(inp) -> list[tuple[bool, str]]:
+    """헬리컬파일 입력 검증 항목 (validate_input에 넘김)."""
+    if not getattr(inp, "use_helical", False):
+        return []
+    try:
+        helix = [float(x) for x in str(inp.hp_helix).replace(" ", "").split(",") if x]
+    except ValueError:
+        return [(False, f"헬릭스 직경 '{inp.hp_helix}': 쉼표로 구분한 숫자 (예: 300,350)")]
+    t_eff = inp.hp_shaft_t - 1.0
+    return [
+        (bool(helix), "헬릭스 직경을 1개 이상 입력"),
+        (all(h > inp.hp_shaft_d for h in helix), "헬릭스 직경은 강관 외경보다 커야 함"),
+        (t_eff > 0 and 2 * t_eff < inp.hp_shaft_d - 2, "강관 두께가 부식 공제(1 mm) 후 남지 않거나 외경에 비해 큼"),
+        ((len(helix) - 1) * inp.hp_helix_spacing < inp.hp_length, "헬릭스 배치 길이가 근입 길이를 넘음"),
+    ]
