@@ -68,7 +68,25 @@ textarea{width:100%;min-height:150px;resize:vertical}
 .links a{display:inline-block;margin:0 8px 6px 0;padding:6px 10px;border-radius:7px;background:#eef3fc;color:#24406e;text-decoration:none;font-size:13px}
 .toast{position:fixed;right:20px;bottom:20px;background:#1b2430;color:#fff;padding:10px 16px;border-radius:8px;display:none;max-width:420px}
 .scroll{max-height:520px;overflow:auto}
-@media (max-width:1100px){.g4{grid-template-columns:repeat(2,1fr)}.g2,.g3{grid-template-columns:1fr}.app{grid-template-columns:1fr}nav{position:static;height:auto}}
+#result{scroll-margin-top:64px}
+.grid>*{min-width:0} .runGrid{grid-template-columns:400px minmax(0,1fr)}
+@media (max-width:1100px){.g4{grid-template-columns:repeat(2,1fr)}.g2,.g3{grid-template-columns:1fr}
+  .runGrid{grid-template-columns:minmax(0,1fr)}
+  .app{grid-template-columns:minmax(0,1fr);background:var(--bg)}
+  nav{position:sticky;top:0;z-index:10;height:auto;display:flex;align-items:center;gap:4px;padding:8px;overflow-x:auto;white-space:nowrap}
+  nav .brand{padding:0 10px 0 4px;font-size:15px} nav .brand small{display:none}
+  nav button{width:auto;flex:0 0 auto;padding:8px 10px}}
+@media (max-width:700px){
+  main{padding:14px 12px} .card{padding:12px}
+  .g4{grid-template-columns:repeat(2,minmax(0,1fr))} .kpi .val{font-size:20px;overflow-wrap:anywhere}
+  .fields{grid-template-columns:minmax(0,1fr)}
+  table{display:block;overflow-x:auto;white-space:nowrap}
+  th{position:static} .scroll{max-height:none}
+  .tabs{overflow-x:auto;white-space:nowrap}
+  .preview{max-height:none} .preview.zoom img{width:300%}
+  .flow .arr{display:none} .flow .node{min-width:calc(50% - 4px)}
+  .toast{left:12px;right:12px;max-width:none}
+  input,select,textarea{font-size:16px}}
 </style>
 </head>
 <body>
@@ -108,7 +126,7 @@ textarea{width:100%;min-height:150px;resize:vertical}
 <section class="page" id="page-run">
   <h1>구조계산 · 도면생성 · 내역산출</h1>
   <div class="sub">입력값을 넣고 실행하면 계산서(엑셀), 일반도(DXF), 내역서(엑셀), 검사 결과가 한 번에 만들어집니다. <span class="warn">●</span> 표시는 현장마다 확인해야 하는 값입니다.</div>
-  <div class="grid" style="grid-template-columns:400px 1fr">
+  <div class="grid runGrid">
     <div class="card">
       <div class="row" style="margin-bottom:12px">
         <div class="seg" id="kindSeg" style="flex-wrap:wrap"></div>
@@ -295,6 +313,7 @@ $('#runBtn').onclick = async () => {
   try{
     const s = await api('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:KIND,params:readForm(),total_length:parseFloat($('#totalLen').value)})});
     renderResult(s); toast('완료: 계산서·도면·내역서가 생성되었습니다');
+    if(matchMedia('(max-width:1100px)').matches) $('#result').scrollIntoView({behavior:'smooth'});
   }catch(e){toast('오류: '+e.message,6000)}
   b.disabled=false; b.textContent='실행';
 };
