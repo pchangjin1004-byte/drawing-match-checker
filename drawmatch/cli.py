@@ -23,7 +23,7 @@ def cmd_run(a):
         print(f"   N.G  {ng['name']}: {ng['value']} {ng['op']} {ng['limit']} {ng['unit']}")
     print(f"[도면] 축척 1:{s['drawing']['scale']:.0f}, 표준 적용률 {s['compliance']['rate']}%")
     print(f"[일치검사] 도면↔계산서·내역 {s['match']['rate']}%")
-    print(f"[내역] PC {s['quantities']['n_pc']}개, 합계 {s['quantities']['total']:,.0f} 원 (예시 단가)")
+    print(f"[내역] {s['quantities']['n_pc']}{s['quantities'].get('unit', '개')}, 합계 {s['quantities']['total']:,.0f} 원 (예시 단가)")
     if s["calc"]["needs_input"]:
         print("[확인 필요 현장값] " + ", ".join(s["calc"]["needs_input"]))
     print("출력:", ", ".join(str(Path(a.out) / f) for f in s["files"].values() if f))
@@ -72,7 +72,7 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
 
     r = sub.add_parser("run", help="구조계산→도면→내역→검사 일괄 실행")
-    r.add_argument("--type", choices=["lwall", "uflume"], default="lwall")
+    r.add_argument("--type", choices=sorted(__import__("drawmatch.calc", fromlist=["CALCULATORS"]).CALCULATORS), default="lwall")
     r.add_argument("--params", help="입력값 JSON 파일")
     r.add_argument("--prices", help="단가 JSON 파일")
     r.add_argument("--profile", help="작도 프로파일 JSON")

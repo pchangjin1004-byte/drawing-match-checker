@@ -45,6 +45,7 @@ class CalcReport:
     rebar: dict = field(default_factory=dict)
     inputs: dict = field(default_factory=dict)
     needs_input: list[str] = field(default_factory=list)
+    extras: list[dict] = field(default_factory=list)  # 말뚝·앵커 등 추가 내역 (per_unit: PC 1개/1개소당)
 
     def section(self, no: str, title: str) -> dict:
         s = {"no": no, "title": title, "items": [], "checks": []}
@@ -76,7 +77,8 @@ class CalcReport:
     def to_dict(self) -> dict:
         return {"kind": self.kind, "title": self.title, "inputs": self.inputs,
                 "sections": self.sections, "summary": self.summary(), "geometry": self.geometry,
-                "rebar": self.rebar, "needs_input": self.needs_input}
+                "rebar": self.rebar, "needs_input": self.needs_input,
+                "extras": self.extras}
 
 
 # ---------------------------------------------------------------- 토압
@@ -144,6 +146,8 @@ def design_flexure(sec: dict, rep: CalcReport, label: str, mu: float, vu: float,
     b = 1000.0
     db = bar_dia(bar)
     d = t * 1000 - cover_mm - db / 2
+    if d <= 0:
+        raise ValueError(f"입력값 오류 — [{label}] 피복({cover_mm:.0f} mm)이 두께({t*1000:.0f} mm)보다 커서 유효깊이가 없음")
     as_prov = REBAR[bar][0] * 1000 / spacing_mm
     phi_f, phi_v = 0.85, 0.75
     beta1 = 0.80 if fck <= 40 else max(0.80 - 0.02 * (fck - 40) / 10, 0.70)
@@ -195,3 +199,57 @@ def design_flexure(sec: dict, rep: CalcReport, label: str, mu: float, vu: float,
               f"min(375κcr/fs-2.5Cc, 300κcr/fs), {fs_note}, κcr={kappa_cr:.0f}", "KDS 14 20 30 4.2.3")
     return {"d": d, "as_req": as_need, "as_prov": as_prov, "as_shrink": as_shrink,
             "phi_mn": phi_mn, "phi_vc": phi_vc, "s_max": s_max, "fs": fs}
+
+
+# ---------------------------------------------------------------- 입력 검증
+# 0 이상이면 되는 항목 (나머지 수치 항목은 0보다 커야 한다)
+NONNEG_FIELDS = {
+    "toe", "c", "cb", "q", "hw", "kh", "beta", "q_seismic_ratio", "w_pave", "haunch", "impact",
+    "M0", "H0", "V0", "wind", "top_proj", "passive_ratio", "panel_embed", "hp_head_depth", "hp_gwl_depth",
+    "w_finish", "rail_h", "Hc", "P_live",
+}
+FIELD_NAMES_KO = {
+    "H": "높이 H", "B": "폭 B", "D": "두께/근입 D", "t_top": "벽체 상단 두께", "t_bot": "벽체 하단 두께",
+    "fck": "콘크리트 fck", "fy": "철근 fy", "phi": "내부마찰각 φ", "beta": "배면 경사 β", "length": "PC 1개 길이",
+    "mu": "마찰계수 μ", "kh": "수평지진계수 kh", "gamma": "흙 단위중량 γ",
+}
+
+
+def validate_input(inp, checks: list[tuple[bool, str]] | None = None) -> None:
+    """입력값 검증 — 문제가 있으면 항목을 모두 모아 한국어 ValueError로 알린다."""
+    from dataclasses import fields
+
+    errs = []
+    for f in fields(inp):
+        v = getattr(inp, f.name)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            if f.name.endswith("_bar") and v not in REBAR:
+                errs.append(f"{f.name}: 철근 규격 '{v}' 없음 ({', '.join(REBAR)})")
+            continue
+        if not math.isfinite(v):
+            errs.append(f"{FIELD_NAMES_KO.get(f.name, f.name)}: 숫자가 아님")
+        elif f.name in NONNEG_FIELDS:
+            if v < 0:
+                errs.append(f"{FIELD_NAMES_KO.get(f.name, f.name)} = {v}: 0 이상이어야 함")
+        elif v <= 0:
+            errs.append(f"{FIELD_NAMES_KO.get(f.name, f.name)} = {v}: 0보다 커야 함")
+    phi = getattr(inp, "phi", None)
+    if phi is not None and not (0 < phi < 50):
+        errs.append(f"내부마찰각 φ = {phi}: 0~50° 범위여야 함")
+    if phi is not None and getattr(inp, "beta", 0) >= (phi or 0) > 0:
+        errs.append(f"배면 경사 β = {inp.beta}: φ({phi}°)보다 작아야 함")
+    if hasattr(inp, "mu") and not (0 < inp.mu <= 1.5):
+        errs.append(f"마찰계수 μ = {inp.mu}: 0~1.5 범위여야 함")
+    if hasattr(inp, "kh") and inp.kh >= 0.5:
+        errs.append(f"수평지진계수 kh = {inp.kh}: 0.5 미만이어야 함")
+    if hasattr(inp, "q_seismic_ratio") and inp.q_seismic_ratio > 1:
+        errs.append("지진시 상재 비율: 0~1 범위여야 함")
+    if hasattr(inp, "load_type") and inp.load_type not in LOAD_FACTORS:
+        errs.append(f"하중 타입 '{inp.load_type}': road 또는 rail")
+    if getattr(inp, "fck", 1) > 0 and getattr(inp, "fy", 1) > 0 and inp.fck > 100:
+        errs.append(f"콘크리트 fck = {inp.fck}: 100 MPa 이하로 입력")
+    for ok, msg in checks or []:
+        if not ok:
+            errs.append(msg)
+    if errs:
+        raise ValueError("입력값 오류 — " + "; ".join(errs))

@@ -7,7 +7,7 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass, field
 
-from .common import (GAMMA_W, LOAD_FACTORS, REBAR, STABILITY_CRITERIA, CalcReport,
+from .common import (validate_input, GAMMA_W, LOAD_FACTORS, REBAR, STABILITY_CRITERIA, CalcReport,
                      design_flexure, ka_rankine, kae_mononobe, lateral_pressure)
 
 SITE_DEPENDENT = {
@@ -67,6 +67,11 @@ class LWallInput:
 
 
 def calc_lwall(inp: LWallInput) -> dict:
+    validate_input(inp, [
+        (inp.t_top <= inp.t_bot, "벽체 상단 두께는 하단 두께 이하"),
+        (inp.D < inp.H, "저판 두께 D는 전체 높이 H보다 작아야 함"),
+        (inp.toe + inp.t_bot <= inp.B, "앞굽 + 벽체 하단 두께가 저판 폭 B를 넘음"),
+    ])
     rep = CalcReport("lwall", f"L형 옹벽 구조계산서 — {inp.project}", inputs=asdict(inp))
     lf = LOAD_FACTORS[inp.load_type]
     H, B, D, toe = inp.H, inp.B, inp.D, inp.toe
@@ -165,7 +170,7 @@ def calc_lwall(inp: LWallInput) -> dict:
         rep.item(s3, f"[{tag}] 지반반력 qmax / qmin", f"{qmax:.2f} / {qmin:.2f}", "kN/m²")
         rep.check(s3, f"[{tag}] 지지력 qmax ≤ qa", qmax, inp.qa * crit["bearing_factor"], "<=", "kN/m²",
                   "ΣV/B(1+6e/B)", "KDS 11 50")
-        return {"fs_ot": fs_ot, "e": e, "fs_sl": fs_sl, "qmax": qmax, "qmin": qmin}
+        return {"fs_ot": fs_ot, "e": e, "fs_sl": fs_sl, "qmax": qmax, "qmin": qmin, "V": V_b, "H": Hsum}
 
     Hf = [(Ph_s, lp["y_soil"]), (Ph_q, lp["y_q"]), (Pw, lp["y_w"])]
     st_n = stability("normal", Hf, 0.0, 0.0, True)

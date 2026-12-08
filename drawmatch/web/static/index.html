@@ -111,12 +111,12 @@ textarea{width:100%;min-height:150px;resize:vertical}
   <div class="grid" style="grid-template-columns:400px 1fr">
     <div class="card">
       <div class="row" style="margin-bottom:12px">
-        <div class="seg" id="kindSeg"><button data-k="lwall" class="on">L형 옹벽</button><button data-k="uflume">U형 수로</button></div>
+        <div class="seg" id="kindSeg" style="flex-wrap:wrap"></div>
         <div class="seg" id="loadSeg"><button data-l="road" class="on">도로</button><button data-l="rail">철도</button></div>
       </div>
       <form id="calcForm"></form>
       <div class="grp"><h4 class="small muted">내역</h4>
-        <div class="fields"><label class="f"><span>시공 연장 (m)</span><input id="totalLen" type="number" step="any" value="20"></label></div>
+        <div class="fields"><label class="f"><span id="totalLenLab">시공 연장 (m)</span><input id="totalLen" type="number" step="any" value="20"></label></div>
       </div>
       <div class="row" style="margin-top:10px"><button class="btn" id="runBtn">실행</button><button class="btn sec" id="resetBtn" type="button">기본값</button></div>
     </div>
@@ -268,20 +268,26 @@ function buildForm(){
     items.map(([key,val,m]) => {
       const site = m[3];
       let input;
+      const ch = META.choices[key];
       if(key.endsWith('_bar')) input = `<select name="${key}">${META.rebars.map(r=>`<option ${r===val?'selected':''}>${r}</option>`).join('')}</select>`;
+      else if(ch) { const opts = Array.isArray(ch) ? ch.map(v=>[v,v]) : Object.entries(ch);
+        input = `<select name="${key}">${opts.map(([v,l])=>`<option value="${v}" ${String(v)===String(val)?'selected':''}>${l}</option>`).join('')}</select>`; }
       else if(typeof val === 'number') input = `<input name="${key}" type="number" step="any" value="${val}" class="${site?'site':''}">`;
       else input = `<input name="${key}" value="${esc(val)}">`;
       return `<label class="f ${site?'site':''}"><span>${m[0]}${m[1]?' ('+m[1]+')':''}</span>${input}</label>`;
     }).join('')}</div></div>`).join('') +
+    (()=>{ setTimeout(()=>{ const pt = KIND==='cpole'; $('#totalLenLab').textContent = pt ? '시공 개소 수' : '시공 연장 (m)'; $('#totalLen').value = pt ? 10 : 20; }); return ''; })() +
     `<div class="grp"><h4>현장값 확인</h4><label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="confirmed" style="width:auto"> ● 표시 현장값을 지반조사·설계조건으로 확인했습니다</label></div>`;
 }
 function readForm(){
   const p = {load_type: LOAD};
-  new FormData($('#calcForm')).forEach((v,k)=>{ const d = META.calculators[KIND].defaults[k]; p[k] = typeof d==='number' ? parseFloat(v) : v; });
+  new FormData($('#calcForm')).forEach((v,k)=>{ const d = META.calculators[KIND].defaults[k];
+    p[k] = typeof d==='number' ? parseFloat(v) : typeof d==='boolean' ? v==='true' : v; });
   if($('#confirmed')?.checked) p.confirmed = META.calculators[KIND].site_keys;
   return p;
 }
-$('#kindSeg').onclick = e => { const k=e.target.dataset.k; if(!k) return; KIND=k; $$('#kindSeg button').forEach(b=>b.classList.toggle('on',b.dataset.k===k)); buildForm(); };
+$('#kindSeg').onclick = e => { const k=e.target.dataset.k; if(!k) return; KIND=k; $$('#kindSeg button').forEach(b=>b.classList.toggle('on',b.dataset.k===k));
+  LOAD = META.calculators[k].defaults.load_type || LOAD; $$('#loadSeg button').forEach(b=>b.classList.toggle('on',b.dataset.l===LOAD)); buildForm(); };
 $('#loadSeg').onclick = e => { const l=e.target.dataset.l; if(!l) return; LOAD=l; $$('#loadSeg button').forEach(b=>b.classList.toggle('on',b.dataset.l===l)); };
 $('#resetBtn').onclick = buildForm;
 $('#runBtn').onclick = async () => {
@@ -306,7 +312,7 @@ function renderResult(s){
     <div class="grid g3" style="margin-bottom:12px">
       <div class="card kpi"><div class="lab">도면 표준 적용률</div><div class="val ${pctCls(s.compliance.rate)}">${s.compliance.rate}%</div><div class="bar"><i style="width:${s.compliance.rate}%"></i></div></div>
       <div class="card kpi"><div class="lab">도면↔계산서·내역 일치율</div><div class="val ${pctCls(s.match.rate)}">${s.match.rate}%</div><div class="bar"><i style="width:${s.match.rate}%"></i></div></div>
-      <div class="card kpi"><div class="lab">공사비 (예시 단가)</div><div class="val">${fmt(s.quantities.total)}</div><div class="hint">PC ${s.quantities.n_pc}개 · 연장 ${s.quantities.total_length_m} m</div></div>
+      <div class="card kpi"><div class="lab">공사비 (예시 단가)</div><div class="val">${fmt(s.quantities.total)}</div><div class="hint">${s.quantities.unit==='개소' ? `${s.quantities.n_pc}개소` : `PC ${s.quantities.n_pc}개 · 연장 ${s.quantities.total_length_m} m`}</div></div>
     </div>
     <div class="links">${Object.entries({calc_xlsx:'계산서 엑셀',dxf:'일반도 DXF',png:'도면 PNG',boq_xlsx:'내역서 엑셀'}).map(([k,l])=>s.files[k]?`<a href="${base}${encodeURIComponent(s.files[k])}">⬇ ${l}</a>`:'').join('')}</div>
     ${c.needs_input.length?`<div class="small warn" style="margin:6px 0 10px">● 현장 확인 필요: ${c.needs_input.join(', ')}</div>`:''}
@@ -398,6 +404,7 @@ $('#chkBtn').onclick = async () => {
 // ---------------------------------------------------------------- 시작
 (async()=>{
   META = await api('/api/meta');
+  $('#kindSeg').innerHTML = Object.entries(META.kinds).map(([k,l],i)=>`<button data-k="${k}" class="${i?'':'on'}">${l}</button>`).join('');
   $('#ocrNote').textContent = META.ocr ? '이미지 OCR 사용 가능' : '이미지 OCR 엔진 없음 — 이미지는 시각 비교에 사용';
   buildForm(); loadDash();
 })();
