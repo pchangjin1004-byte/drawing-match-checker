@@ -12,9 +12,11 @@ import ezdxf
 from ezdxf.enums import TextEntityAlignment
 
 from ..standards import Profile
-from .rebar import bars_for, section_outline
+from .rebar import bars_for, section_loops, section_outline
 
-KIND_TITLE = {"lwall": "L형 옹벽 일반도", "uflume": "U형 수로 일반도"}
+KIND_TITLE = {"lwall": "L형 옹벽 일반도", "uflume": "U형 수로 일반도", "pcbox": "PC 박스 일반도",
+              "vwall": "직벽식 옹벽 일반도", "cpole": "전철주 기초 일반도", "walkway": "안전점검로 일반도",
+              "platform": "승강장 기초 일반도"}
 
 
 STANDARD_SCALES = [10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 150, 200]
@@ -286,6 +288,141 @@ def draw_uflume(result: dict, dr: Drafter):
     return bars, (ox, oy)
 
 
+def _helical_lines(h: dict, xs: list[float], y_top: float) -> list:
+    """헬리컬파일 축(2선) + 헬릭스 판 작도선."""
+    out = []
+    r = h["shaft_d"] / 2
+    for x in xs:
+        out.append(([(x - r, y_top), (x - r, y_top - h["length"])], "REBAR", False))
+        out.append(([(x + r, y_top), (x + r, y_top - h["length"])], "REBAR", False))
+        out.append(([(x - r, y_top - h["length"]), (x, y_top - h["length"] - 60), (x + r, y_top - h["length"])],
+                    "REBAR", False))
+        for i, dh in enumerate(h["helix"]):
+            y = y_top - h["length"] + i * h["helix_spacing"] + 100
+            out.append(([(x - dh / 2, y - 15), (x + dh / 2, y + 15)], "OUTLINE", False))
+    return out
+
+
+def drawing_spec(result: dict) -> dict:
+    """형식별 작도 사양: 부가선, 치수 체인. (외곽·철근은 rebar.py 공용 데이터)"""
+    g = result["geometry"]
+    t = g["type"]
+    lines, dims = [], []
+    if t == "pcbox":
+        B, H, tw, tb, tt, Hi = g["B"], g["H"], g["tw"], g["tb"], g["tt"], g["Hi"]
+        hc = g.get("Hc", 0)
+        if hc > 0:
+            lines.append(([(-300, H + hc), (B + 300, H + hc)], "HATCH", False))
+        lines.append(([(-300, 0), (B + 300, 0)], "HATCH", False))
+        dims += [("h", [0, tw, B - tw, B], 0, 0, True), ("h", [0, B], 0, 1, True),
+                 ("v", [0, tb, tb + Hi, H], 0, 0, True), ("v", [0, H], 0, 1, True)]
+    elif t == "vwall":
+        tp, De, H, pd = g["tp"], g["De"], g["H"], g["pile_d"]
+        lines.append(([(tp, 0), (tp + pd, 0), (tp + pd, De + H), (tp, De + H)], "OUTLINE", True))
+        lines.append(([(-600, De), (0, De)], "HATCH", False))
+        lines.append(([(tp + pd, De + H), (tp + pd + 600, De + H)], "HATCH", False))
+        dims += [("v", [0, De, De + H], 0, 0, True), ("v", [0, De + H], 0, 1, True),
+                 ("h", [0, tp, tp + pd], De + H, 0, False)]
+    elif t == "cpole":
+        B, D, Ht, pb = g["B"], g["D"], g["H"], g["pole_b"]
+        lines.append(([(-400, D), (B + 400, D)], "HATCH", False))
+        lines.append(([(B / 2 - pb / 2, Ht), (B / 2 - pb / 2, Ht + 800)], "CENTER", False))
+        lines.append(([(B / 2 + pb / 2, Ht), (B / 2 + pb / 2, Ht + 800)], "CENTER", False))
+        for x in (B / 2 - pb / 2 - 60, B / 2 + pb / 2 + 60):
+            lines.append(([(x, Ht + 80), (x, Ht - 700)], "REBAR", False))
+        ys = [0, D, Ht]
+        h = g.get("helical")
+        if h:
+            xs = [h["edge"], B - h["edge"]]
+            lines += _helical_lines(h, xs, 0)
+            ys = [-h["length"]] + ys
+            dims.append(("h", [0, h["edge"], B - h["edge"], B], Ht, 0, False))
+        dims += [("h", [0, B], Ht, 1, False), ("v", ys, 0, 0, True), ("v", [0, Ht], 0, 1, True)]
+    elif t == "walkway":
+        bt, bh, Lc, tr, tt, z = g["back_t"], g["back_h"], g["Lc"], g["t_root"], g["t_tip"], g["anchor_z"]
+        lines.append(([(0, -300), (-350, -300), (-350, bh + 300), (0, bh + 300)], "HATCH", False))
+        y_top = bh - 80
+        for y in (y_top, y_top - z):
+            lines.append(([(-260, y), (bt - 20, y)], "REBAR", False))
+        xr = bt + Lc - 60
+        lines.append(([(xr, bh), (xr, bh + g["rail_height"]), (xr - 400, bh + g["rail_height"])], "OUTLINE", False))
+        dims += [("h", [0, bt, bt + Lc], bh, 0, False), ("v", [bh - tt, bh], bt + Lc, 0, False),
+                 ("v", [bh - tr, bh], bt + Lc, 1, False), ("v", [0, bh], 0, 0, True),
+                 ("v", [y_top - z, y_top], 0, 1, True)]
+    return {"lines": lines, "dims": dims}
+
+
+def draw_generic(result: dict, dr: Drafter):
+    g = result["geometry"]
+    loops = section_loops(g)
+    spec = drawing_spec(result)
+    bars = bars_for(result)
+    pts = [p for lp, _ in loops for p in lp] + [p for ln, _, _ in spec["lines"] for p in ln]
+    xmin, xmax = min(p[0] for p in pts), max(p[0] for p in pts)
+    ymax = max(p[1] for p in pts)
+    sh = dr.r["sheet"]
+    m = dr.paper(sh["margin"])
+    ox = m + dr.paper(45) - xmin
+    oy = dr.paper(sh["height"]) - m - dr.paper(30) - ymax
+    P = lambda x, y: (x + ox, y + oy)
+    for lp, _ in loops:
+        dr.poly([P(*p) for p in lp], "OUTLINE", closed=True)
+    for ln, layer, closed in spec["lines"]:
+        dr.poly([P(*p) for p in ln], layer, closed=closed)
+    dr.draw_bars(bars, ox, oy)
+    for kind, coords, ref, row, side in spec["dims"]:
+        for a, b in zip(coords, coords[1:]):
+            if b - a > 1e-6:
+                if kind == "h":
+                    dr.hdim(a + ox, b + ox, ref + oy, row, below=side)
+                else:
+                    dr.vdim(a + oy, b + oy, ref + ox, row, left=side)
+    lab_x = xmax + dr.paper(25)
+    k = 0
+    for b in bars:
+        if not b.get("label"):
+            continue
+        if b["kind"] == "main":
+            segs = list(zip(b["points"], b["points"][1:]))
+            (x1, y1), (x2, y2) = max(segs, key=lambda s: (s[0][0] - s[1][0]) ** 2 + (s[0][1] - s[1][1]) ** 2)
+            anchor = ((x1 + x2) / 2, (y1 + y2) / 2)
+        else:
+            anchor = b["dots"][len(b["dots"]) // 2]
+        dr.bar_label(b, anchor, (lab_x, ymax - dr.paper(12) * (k + 1)), ox, oy)
+        k += 1
+    cx = (xmin + xmax) / 2
+    dr.text("단 면 도", P(cx, ymax + dr.paper(18)), dr.r["text"]["title_height"],
+            align=TextEntityAlignment.BOTTOM_CENTER)
+    return bars, (ox, oy)
+
+
+def draw_platform(result: dict, dr: Drafter):
+    bars, (ox, oy) = draw_lwall(result, dr)
+    g = result["geometry"]
+    h = g.get("helical")
+    if h:
+        for ln, layer, closed in _helical_lines(h, [h["edge"], g["B"] - h["edge"]], 0):
+            dr.poly([(x + ox, y + oy) for x, y in ln], layer, closed=closed)
+        dr.vdim(oy - h["length"], oy, ox + g["B"], 0, left=False)
+    return bars, (ox, oy)
+
+
+def _extent(g: dict) -> tuple[float, float]:
+    w, h = g["B"], g.get("Htot", g["H"])
+    hel = g.get("helical")
+    if hel:
+        h += hel["length"]
+    if g["type"] == "pcbox":
+        h += g.get("Hc", 0)
+    if g["type"] == "walkway":
+        w += 400
+        h += g["rail_height"] + 600
+    return w, h
+
+
+DRAWERS = {"lwall": draw_lwall, "uflume": draw_uflume, "platform": draw_platform}
+
+
 def generate_drawing(result: dict, path: str | Path, profile: Profile | None = None) -> dict:
     profile = profile or Profile()
     g = result["geometry"]
@@ -294,12 +431,12 @@ def generate_drawing(result: dict, path: str | Path, profile: Profile | None = N
     if "scale" in profile.instructions:
         scale = None
     else:
-        scale = auto_scale(g["B"] + 0.0, g["H"] + 0.0, box=(150.0, 150.0))
+        scale = auto_scale(*_extent(g), box=(150.0, 150.0))
     dr = Drafter(profile, scale)
     title = KIND_TITLE[kind]
     project = result["inputs"].get("project", "")
     dr.sheet(title, project)
-    bars, (ox, oy) = (draw_lwall if kind == "lwall" else draw_uflume)(result, dr)
+    bars, (ox, oy) = DRAWERS.get(kind, draw_generic)(result, dr)
     inp = result["inputs"]
     rb = result["rebar"]
     sh = dr.r["sheet"]
@@ -307,8 +444,11 @@ def generate_drawing(result: dict, path: str | Path, profile: Profile | None = N
     note_lines = [
         f"1. 콘크리트 설계기준강도 fck = {inp['fck']:.0f} MPa, 철근 항복강도 fy = {inp['fy']:.0f} MPa (SD{inp['fy']:.0f})",
         f"2. 피복두께: 흙에 접하는 면 {rb['cover_soil']:.0f} mm, 노출면 {rb['cover_exposed']:.0f} mm",
-        f"3. 하중 타입: {'철도' if inp.get('load_type') == 'rail' else '도로'}, 상재하중 q = {inp.get('q', 0)} kN/m²",
-        f"4. PC 1개 길이 L = {result['geometry']['length']:.0f} mm",
+        f"3. 하중 타입: {'철도' if inp.get('load_type') == 'rail' else '도로'}"
+        + (f", 상재하중 q = {inp['q']} kN/m²" if "q" in inp else ""),
+        (f"4. 기초 선로방향 길이 L = {result['geometry']['length']:.0f} mm (1개소)"
+         if result["geometry"].get("unit_mode") == "point"
+         else f"4. PC 1개 길이 L = {result['geometry']['length']:.0f} mm"),
         "5. 치수 단위: mm",
         f"6. 구조계산 판정: {'O.K' if result['summary']['ok'] else 'N.G 항목 있음 — 계산서 확인'}",
     ]

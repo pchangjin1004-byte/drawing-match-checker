@@ -57,15 +57,34 @@ def extract(path: str | Path) -> dict:
 # ---------------------------------------------------------------- 도면 ↔ 계산서
 def expected_dims(result: dict) -> list[tuple[str, float]]:
     g = result["geometry"]
-    if g["type"] == "lwall":
+    t = g["type"]
+    if t in ("lwall", "platform"):
         out = [("전체 높이 H", g["H"]), ("벽체 높이", g["H"] - g["D"]), ("저판 두께 D", g["D"]),
                ("저판 폭 B", g["B"]), ("벽체 하단 두께", g["t_bot"]), ("벽체 상단 두께", g["t_top"]),
                ("뒷굽 길이", g["heel"])]
         if g["toe"] > 0:
             out.append(("앞굽 길이", g["toe"]))
-    else:
+        if g.get("helical"):
+            out.append(("헬리컬파일 길이", g["helical"]["length"]))
+    elif t == "uflume":
         out = [("외폭 B", g["B"]), ("전체 높이 H", g["H"]), ("저판 두께", g["tb"]),
                ("내측 높이", g["Hw"]), ("측벽 두께", g["tw"]), ("내폭", g["W_in"])]
+    elif t == "pcbox":
+        out = [("외폭", g["B"]), ("외측 높이", g["H"]), ("내폭", g["Wi"]), ("내공 높이", g["Hi"]),
+               ("측벽 두께", g["tw"]), ("상부 슬래브", g["tt"]), ("하부 슬래브", g["tb"])]
+    elif t == "vwall":
+        out = [("노출 높이 H", g["H"]), ("근입깊이 De", g["De"]), ("H-PILE 길이", g["H"] + g["De"]),
+               ("벽판 두께", g["tp"]), ("H-PILE 높이", g["pile_d"])]
+    elif t == "cpole":
+        out = [("기초 폭 B", g["B"]), ("근입깊이 D", g["D"]), ("기초 높이", g["H"]), ("돌출", g["top_proj"])]
+        if g.get("helical"):
+            out += [("헬리컬파일 길이", g["helical"]["length"]),
+                    ("말뚝 열간격", g["B"] - 2 * g["helical"]["edge"])]
+    elif t == "walkway":
+        out = [("캔틸레버 길이", g["Lc"]), ("부착판 두께", g["back_t"]), ("부착판 높이", g["back_h"]),
+               ("고정단 두께", g["t_root"]), ("끝단 두께", g["t_tip"]), ("앵커 간격", g["anchor_z"])]
+    else:
+        out = []
     return out
 
 

@@ -37,15 +37,10 @@ def _dots_along(pts, spacing, side_offset, skip_ends=True):
     return out
 
 
-def section_outline(g: dict) -> list[tuple[float, float]]:
-    """단면 외곽 (반시계, mm). 도면 작도·수량 산출 공용."""
-    if g["type"] == "lwall":
-        H, B, D, toe, t1, t2 = g["H"], g["B"], g["D"], g["toe"], g["t_top"], g["t_bot"]
-        xb = toe + t2
-        pts = [(0, 0), (B, 0), (B, D), (xb, D), (xb, H), (xb - t1, H), (toe, D), (0, D)]
-    else:
-        B, H, tw, tb = g["B"], g["H"], g["tw"], g["tb"]
-        pts = [(0, 0), (B, 0), (B, H), (B - tw, H), (B - tw, tb), (tw, tb), (tw, H), (0, H)]
+LWALL_LIKE = ("lwall", "platform")
+
+
+def _clean(pts):
     out = [pts[0]]
     for p in pts[1:]:
         if math.dist(p, out[-1]) > 1e-6:
@@ -53,6 +48,43 @@ def section_outline(g: dict) -> list[tuple[float, float]]:
     if math.dist(out[0], out[-1]) < 1e-6:
         out.pop()
     return out
+
+
+def section_loops(g: dict) -> list[tuple[list[tuple[float, float]], bool]]:
+    """콘크리트 단면 폐합선 목록 [(좌표, 구멍여부)] (mm). 도면 작도·수량 산출 공용."""
+    t = g["type"]
+    if t in LWALL_LIKE:
+        H, B, D, toe, t1, t2 = g["H"], g["B"], g["D"], g["toe"], g["t_top"], g["t_bot"]
+        xb = toe + t2
+        return [(_clean([(0, 0), (B, 0), (B, D), (xb, D), (xb, H), (xb - t1, H), (toe, D), (0, D)]), False)]
+    if t == "uflume":
+        B, H, tw, tb = g["B"], g["H"], g["tw"], g["tb"]
+        return [(_clean([(0, 0), (B, 0), (B, H), (B - tw, H), (B - tw, tb), (tw, tb), (tw, H), (0, H)]), False)]
+    if t == "pcbox":
+        B, H, tw, tb, Hi, h = g["B"], g["H"], g["tw"], g["tb"], g["Hi"], g["haunch"]
+        x0, x1, y0, y1 = tw, B - tw, tb, tb + Hi
+        inner = [(x0 + h, y0), (x1 - h, y0), (x1, y0 + h), (x1, y1 - h), (x1 - h, y1), (x0 + h, y1),
+                 (x0, y1 - h), (x0, y0 + h)]
+        return [(_clean([(0, 0), (B, 0), (B, H), (0, H)]), False), (_clean(inner), True)]
+    if t == "vwall":
+        tp, De, H, pe = g["tp"], g["De"], g["H"], g["panel_embed"]
+        return [(_clean([(0, De - pe), (tp, De - pe), (tp, De + H), (0, De + H)]), False)]
+    if t == "cpole":
+        B, Ht = g["B"], g["H"]
+        return [(_clean([(0, 0), (B, 0), (B, Ht), (0, Ht)]), False)]
+    if t == "walkway":
+        bt, bh, Lc, tr, tt = g["back_t"], g["back_h"], g["Lc"], g["t_root"], g["t_tip"]
+        return [(_clean([(0, 0), (bt, 0), (bt, bh - tr), (bt + Lc, bh - tt), (bt + Lc, bh), (0, bh)]), False)]
+    raise ValueError(f"알 수 없는 형식: {t}")
+
+
+def section_outline(g: dict) -> list[tuple[float, float]]:
+    """외곽 폐합선 (구멍 제외)."""
+    return section_loops(g)[0][0]
+
+
+def section_area(g: dict) -> float:
+    return sum((-1 if hole else 1) * polygon_area(p) for p, hole in section_loops(g))
 
 
 def polygon_area(pts) -> float:
@@ -146,9 +178,107 @@ def uflume_bars(g: dict, rb: dict) -> list[dict]:
     return bars
 
 
+def _mk_main(bars, Lseg, mark, spec, pts, desc, closed_lap=False):
+    db = bar_dia(spec["bar"])
+    L = _plen(pts) + (40 * db if closed_lap else 0)
+    bars.append({"mark": mark, "bar": spec["bar"], "kind": "main", "desc": desc, "points": pts,
+                 "length": L, "count": _count(Lseg, spec["spacing"]), "spacing": spec["spacing"], "db": db,
+                 "label": True})
+
+
+def _mk_dots(bars, Lseg, mark, spec, dots, desc, label=False):
+    bars.append({"mark": mark, "bar": spec["bar"], "kind": "dist", "desc": desc, "dots": dots, "points": [],
+                 "length": Lseg - 2 * END_COVER, "count": len(dots), "spacing": spec["spacing"],
+                 "db": bar_dia(spec["bar"]), "label": label})
+
+
+def _rect(x0, y0, x1, y1, close=True):
+    pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    return pts + [pts[0]] if close else pts
+
+
+def pcbox_bars(g: dict, rb: dict) -> list[dict]:
+    B, H, tw, tb, tt = g["B"], g["H"], g["tw"], g["tb"], g["tt"]
+    L = g["length"]
+    cs, ce = rb["cover_soil"], rb["cover_exposed"]
+    o, i, d = rb["out"], rb["in"], rb["dist"]
+    bars: list[dict] = []
+    oo = cs + bar_dia(o["bar"]) / 2
+    outer = _rect(oo, oo, B - oo, H - oo)
+    _mk_main(bars, L, "O1", o, outer, "외측 폐합 주철근", closed_lap=True)
+    ii = ce + bar_dia(i["bar"]) / 2
+    inner = _rect(tw - ii, tb - ii, B - tw + ii, H - tt + ii)
+    _mk_main(bars, L, "I1", i, inner, "내측 폐합 주철근", closed_lap=True)
+    off = (bar_dia(o["bar"]) + bar_dia(d["bar"])) / 2
+    _mk_dots(bars, L, "D1", d, _dots_along(outer, d["spacing"], off), "외측 배력")
+    _mk_dots(bars, L, "D2", d, _dots_along(inner, d["spacing"], -off), "내측 배력")
+    return bars
+
+
+def vwall_bars(g: dict, rb: dict) -> list[dict]:
+    tp, De, H, pe = g["tp"], g["De"], g["H"], g["panel_embed"]
+    L = g["length"]
+    ce, cs = rb["cover_exposed"], rb["cover_soil"]
+    p, d = rb["panel"], rb["dist"]
+    y0, y1 = De - pe, De + H
+    bars: list[dict] = []
+    dd = bar_dia(d["bar"])
+    xf, xb = ce + dd / 2, tp - cs - dd / 2
+    _mk_main(bars, L, "V1", d, [(xf, y0 + ce), (xf, y1 - ce)], "전면 연직 배력철근")
+    bars[-1]["label"] = False
+    _mk_main(bars, L, "V2", d, [(xb, y0 + ce), (xb, y1 - ce)], "배면 연직 배력철근")
+    bars[-1]["label"] = False
+    off = (dd + bar_dia(p["bar"])) / 2
+    _mk_dots(bars, L, "P1", p, _dots_along([(xf, y0), (xf, y1)], p["spacing"], -off), "전면 수평 주철근", True)
+    _mk_dots(bars, L, "P2", p | {"spacing": p["spacing"] * 2},
+             _dots_along([(xb, y0), (xb, y1)], p["spacing"] * 2, off), "배면 수평 철근")
+    return bars
+
+
+def cpole_bars(g: dict, rb: dict) -> list[dict]:
+    B, Ht = g["B"], g["H"]
+    L = g["length"]
+    cs = rb["cover_soil"]
+    m, d = rb["main"], rb["dist"]
+    bars: list[dict] = []
+    c = cs + bar_dia(m["bar"]) / 2
+    _mk_main(bars, L, "M1", m, [(c, Ht - c), (c, c), (B - c, c), (B - c, Ht - c)], "연직 U형 주철근")
+    _mk_main(bars, L, "M2", d, [(c, Ht - c - 60), (B - c, Ht - c - 60)], "상단 수평 철근")
+    off = (bar_dia(m["bar"]) + bar_dia(d["bar"])) / 2
+    loop = [(c, Ht - c), (c, c), (B - c, c), (B - c, Ht - c)]
+    dots = _dots_along(loop, d["spacing"], off)
+    _mk_dots(bars, L, "H1", d, dots, "수평 띠철근 (폐합)")
+    # 띠철근은 평면상 폐합 — 단면의 좌·우 점 한 쌍이 1개. 길이 = 둘레 + 정착
+    hb = bars[-1]
+    n_side = sum(1 for x, _ in dots if x < B / 2 and abs(x - c - off) < 1)
+    hb["count"] = max(n_side, 1)
+    hb["length"] = 2 * ((B - 2 * c) + (L - 2 * c)) + 2 * 10 * bar_dia(d["bar"])
+    return bars
+
+
+def walkway_bars(g: dict, rb: dict) -> list[dict]:
+    bt, bh, Lc, tr, tt = g["back_t"], g["back_h"], g["Lc"], g["t_root"], g["t_tip"]
+    L = g["length"]
+    ce = rb["cover_exposed"]
+    m, d = rb["main"], rb["dist"]
+    bars: list[dict] = []
+    c = ce + bar_dia(m["bar"]) / 2
+    top = [(bt + Lc - c, bh - c), (c, bh - c), (c, c + 50)]
+    _mk_main(bars, L, "M1", m, top, "상면 주철근 (부착판 정착)")
+    cb = ce + bar_dia(d["bar"]) / 2
+    bot = [(bt - c, cb), (bt - c, bh - tr + cb), (bt + Lc - c, bh - tt + cb)]
+    _mk_main(bars, L, "B1", d, bot, "하면 철근")
+    bars[-1]["label"] = False
+    off = (bar_dia(m["bar"]) + bar_dia(d["bar"])) / 2
+    _mk_dots(bars, L, "D1", d, _dots_along(top[:2], d["spacing"], off), "상면 배력")
+    return bars
+
+
 def bars_for(result: dict) -> list[dict]:
     g, rb = result["geometry"], result["rebar"]
-    bars = lwall_bars(g, rb) if g["type"] == "lwall" else uflume_bars(g, rb)
+    fn = {"lwall": lwall_bars, "platform": lwall_bars, "uflume": uflume_bars, "pcbox": pcbox_bars,
+          "vwall": vwall_bars, "cpole": cpole_bars, "walkway": walkway_bars}[g["type"]]
+    bars = fn(g, rb)
     for b in bars:
         b["unit_kg"] = REBAR[b["bar"]][1]
         b["total_m"] = b["length"] / 1000 * b["count"]

@@ -165,7 +165,7 @@ def calc_lwall(inp: LWallInput) -> dict:
         rep.item(s3, f"[{tag}] 지반반력 qmax / qmin", f"{qmax:.2f} / {qmin:.2f}", "kN/m²")
         rep.check(s3, f"[{tag}] 지지력 qmax ≤ qa", qmax, inp.qa * crit["bearing_factor"], "<=", "kN/m²",
                   "ΣV/B(1+6e/B)", "KDS 11 50")
-        return {"fs_ot": fs_ot, "e": e, "fs_sl": fs_sl, "qmax": qmax, "qmin": qmin}
+        return {"fs_ot": fs_ot, "e": e, "fs_sl": fs_sl, "qmax": qmax, "qmin": qmin, "V": V_b, "H": Hsum}
 
     Hf = [(Ph_s, lp["y_soil"]), (Ph_q, lp["y_q"]), (Pw, lp["y_w"])]
     st_n = stability("normal", Hf, 0.0, 0.0, True)

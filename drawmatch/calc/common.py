@@ -45,6 +45,7 @@ class CalcReport:
     rebar: dict = field(default_factory=dict)
     inputs: dict = field(default_factory=dict)
     needs_input: list[str] = field(default_factory=list)
+    extras: list[dict] = field(default_factory=list)  # 말뚝·앵커 등 추가 내역 (per_unit: PC 1개/1개소당)
 
     def section(self, no: str, title: str) -> dict:
         s = {"no": no, "title": title, "items": [], "checks": []}
@@ -76,7 +77,8 @@ class CalcReport:
     def to_dict(self) -> dict:
         return {"kind": self.kind, "title": self.title, "inputs": self.inputs,
                 "sections": self.sections, "summary": self.summary(), "geometry": self.geometry,
-                "rebar": self.rebar, "needs_input": self.needs_input}
+                "rebar": self.rebar, "needs_input": self.needs_input,
+                "extras": self.extras}
 
 
 # ---------------------------------------------------------------- 토압
