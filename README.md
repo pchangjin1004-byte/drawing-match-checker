@@ -61,6 +61,14 @@ python -m drawmatch serve --port 8000     # http://127.0.0.1:8000
 
 작업 파일은 `workspace/`에 저장됩니다(`DRAWMATCH_WORKSPACE` 환경변수로 바꿀 수 있음).
 
+#### Windows에서 더블클릭으로 실행
+1. Python 3.10 이상 설치 (설치 화면에서 **Add Python to PATH** 체크)
+2. 프로그램 폴더의 **`도면자동화 실행.bat`** 더블클릭
+   - 처음 한 번은 전용 환경(`.venv`)과 패키지를 설치하느라 몇 분 걸립니다
+   - 몇 초 뒤 브라우저에 대시보드가 자동으로 열립니다
+   - 검은 창을 닫으면 프로그램이 종료됩니다
+3. 도면 미리보기의 한글이 깨지면 [나눔고딕](https://hangeul.naver.com/font)을 설치하세요 (도면 글꼴 기본값이 NanumGothic)
+
 #### 휴대폰에서 쓰기
 계산은 PC(서버)에서 돌고, 휴대폰은 브라우저로 접속합니다. 화면은 휴대폰 폭에 맞게 바뀝니다.
 1. PC에서 `python -m drawmatch serve --host 0.0.0.0 --port 8000` 실행
