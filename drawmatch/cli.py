@@ -23,7 +23,7 @@ def cmd_run(a):
         print(f"   N.G  {ng['name']}: {ng['value']} {ng['op']} {ng['limit']} {ng['unit']}")
     print(f"[도면] 축척 1:{s['drawing']['scale']:.0f}, 표준 적용률 {s['compliance']['rate']}%")
     print(f"[일치검사] 도면↔계산서·내역 {s['match']['rate']}%")
-    print(f"[내역] PC {s['quantities']['n_pc']}개, 합계 {s['quantities']['total']:,.0f} 원 (예시 단가)")
+    print(f"[내역] {s['quantities']['n_pc']}{s['quantities'].get('unit', '개')}, 합계 {s['quantities']['total']:,.0f} 원 (예시 단가)")
     if s["calc"]["needs_input"]:
         print("[확인 필요 현장값] " + ", ".join(s["calc"]["needs_input"]))
     print("출력:", ", ".join(str(Path(a.out) / f) for f in s["files"].values() if f))
