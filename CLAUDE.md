@@ -6,7 +6,7 @@
 ## 명령
 - 설치: `pip install -r requirements.txt` (미리보기 한글 폰트: `apt-get install -y fonts-nanum`)
 - 테스트: `python -m pytest -q` — 변경 후 항상 실행
-- 일괄 실행: `python -m drawmatch run --type lwall|uflume --params p.json --length 40 --out workspace/out`
+- 일괄 실행: `python -m drawmatch run --type lwall|uflume|pcbox|vwall|cpole|walkway|platform --params p.json --length 40 --out workspace/out`
 - 학습: `python -m drawmatch learn samples/*.dxf --instructions-file 지시사항.txt --profile workspace/profile.json`
 - 적용률 검사: `python -m drawmatch check x.dxf --profile workspace/profile.json` (100% 아니면 종료코드 1)
 - 비교: `python -m drawmatch compare a.dxf b.dxf --diff diff.png`
