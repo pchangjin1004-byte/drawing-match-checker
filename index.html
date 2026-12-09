@@ -164,11 +164,11 @@ textarea{font:13px/1.45 ui-monospace,Menlo,monospace;min-height:220px}
       <label class="f">합격 기준 일치율 (%)<input id="oThr" type="number" step="1" inputmode="numeric" placeholder="도면 값 사용"></label>
     </div>
     <label class="check"><input id="oMir" type="checkbox">뒤집어 놓은 제품도 허용</label>
-    <label class="f">도면 사양 (JSON, 단위 mm, 꼭짓점 이름 V0, V1… 순서)<textarea id="spec" spellcheck="false"></textarea></label>
+    <label class="f">도면 사양 (DXF를 불러오면 자동 작성됩니다. 공차·치수 항목은 여기서 고치세요. 단위 mm, 꼭짓점 이름 V0, V1… 순서)<textarea id="spec" spellcheck="false"></textarea></label>
     <div class="acts">
       <button class="btn pri" id="apply">도면 적용 후 다시 검사</button>
-      <label class="btn" for="specFile">JSON 파일 불러오기</label>
-      <input id="specFile" type="file" accept=".json,application/json">
+      <label class="btn" for="specFile">도면 파일 (DXF/JSON)</label>
+      <input id="specFile" type="file" accept=".dxf,.json,application/json,application/dxf,image/vnd.dxf,*/*">
     </div>
     <div class="acts" style="grid-template-columns:1fr"><button class="btn" id="reset">샘플 도면으로 되돌리기</button></div>
     <div class="err" id="specErr" aria-live="polite"></div>
@@ -830,7 +830,55 @@ for (const id of ['cam', 'pick']) $(id).addEventListener('change', e => { const 
   loadImage(URL.createObjectURL(f), f.name || '촬영 사진').catch(err => banner('ERROR', '사진을 열 수 없습니다', String(err.message || err))); e.target.value = ''; });
 $('apply').addEventListener('click', () => { try { setSpec($('spec').value, true); $('specErr').textContent = ''; saveOpts(); run(); } catch (e) { $('specErr').textContent = '도면 JSON 오류: ' + e.message; } });
 $('reset').addEventListener('click', () => { $('spec').value = JSON.stringify(SAMPLE_SPEC, null, 2); $('apply').click(); });
-$('specFile').addEventListener('change', async e => { const f = e.target.files[0]; if (!f) return; $('spec').value = await f.text(); $('apply').click(); e.target.value = ''; });
+// DXF → 도면 JSON: 가장 큰 닫힌 폴리라인 = 외곽, CIRCLE = 구멍, 치수는 전체 폭·높이·구멍 지름 자동 생성
+function dxfToSpec(text, name) {
+  const L = text.split(/\r?\n/), pairs = [];
+  for (let i = 0; i + 1 < L.length; i += 2) pairs.push([parseInt(L[i].trim(), 10), L[i + 1].trim()]);
+  let sec = '', ents = [], cur = null;
+  for (const [c, v] of pairs) {
+    if (c === 0) { if (cur) ents.push(cur); cur = null;
+      if (v === 'SECTION' || v === 'ENDSEC' || v === 'EOF') { sec = v === 'SECTION' ? '?' : ''; continue; }
+      if (sec === 'ENTITIES') cur = { t: v, x: [], y: [], f: 0 }; continue; }
+    if (c === 2 && sec === '?') { sec = v; continue; }
+    if (!cur) continue;
+    if (c === 10) cur.x.push(+v); else if (c === 20) cur.y.push(+v); else if (c === 40) cur.r = +v; else if (c === 70) cur.f = +v;
+    else if (c === 11) cur.x2 = +v; else if (c === 21) cur.y2 = +v;
+  }
+  if (cur) ents.push(cur);
+  const area = P => Math.abs(P.reduce((s, p, i) => { const q = P[(i + 1) % P.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+  const polys = [];
+  let poly = null;
+  for (const e of ents) {
+    if (e.t === 'LWPOLYLINE' && e.x.length >= 3) polys.push(e.x.map((x, i) => [x, e.y[i]]));
+    if (e.t === 'POLYLINE') poly = [];
+    if (e.t === 'VERTEX' && poly) poly.push([e.x[0], e.y[0]]);
+    if (e.t === 'SEQEND' && poly) { if (poly.length >= 3) polys.push(poly); poly = null; }
+  }
+  // 폴리라인이 없으면 LINE 들을 끝점으로 이어 닫힌 외곽을 만든다
+  if (!polys.length) {
+    const segs = ents.filter(e => e.t === 'LINE').map(e => [[e.x[0], e.y[0]], [e.x2, e.y2]]), key = p => p.map(v => v.toFixed(3)).join(',');
+    while (segs.length) { const ch = segs.shift(); let grow = true;
+      while (grow) { grow = false; for (let i = 0; i < segs.length; i++) { const [a, b] = segs[i], end = ch[ch.length - 1];
+        if (key(a) === key(end)) { ch.push(b); segs.splice(i, 1); grow = true; break; } if (key(b) === key(end)) { ch.push(a); segs.splice(i, 1); grow = true; break; } } }
+      if (ch.length >= 4 && key(ch[0]) === key(ch[ch.length - 1])) polys.push(ch.slice(0, -1)); }
+  }
+  if (!polys.length) throw new Error('닫힌 외곽선(폴리라인 또는 연결된 선)을 찾지 못했습니다');
+  const outline = polys.reduce((a, b) => area(b) > area(a) ? b : a);
+  const ox = Math.min(...outline.map(p => p[0])), oy = Math.min(...outline.map(p => p[1])), r4 = v => Math.round(v * 1e4) / 1e4;
+  const inside = (x, y) => { let c = false; for (let i = 0, j = outline.length - 1; i < outline.length; j = i++) { const a = outline[i], b = outline[j];
+    if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
+  const holes = ents.filter(e => e.t === 'CIRCLE' && e.r > 0 && inside(e.x[0], e.y[0])).map((e, i) => ({ id: 'H' + (i + 1), center: [r4(e.x[0] - ox), r4(e.y[0] - oy)], diameter: r4(2 * e.r) }));
+  const dims = [{ id: 'D1', name: '전체 폭', type: 'bbox_width' }, { id: 'D2', name: '전체 높이', type: 'bbox_height' }];
+  holes.forEach(h => dims.push({ id: 'D' + (dims.length + 1), name: h.id + ' 구멍 지름', type: 'hole_diameter', hole: h.id, tol: 0.15 }));
+  return { part_name: (name || 'PART').replace(/\.dxf$/i, ''), drawing_no: name || '-', material: 'PC', unit: 'mm', y_axis: 'up', general_tolerance: 0.3,
+    outline: outline.map(p => [r4(p[0] - ox), r4(p[1] - oy)]), holes, dimensions: dims,
+    scoring: { pass_threshold: 90, dimension_weight: 0.6, profile_tolerance: 0.5 } };
+}
+$('specFile').addEventListener('change', async e => { const f = e.target.files[0]; if (!f) return; e.target.value = '';
+  const txt = await f.text();
+  try { $('spec').value = /\.dxf$/i.test(f.name) || /\n\s*SECTION\s*\n/.test(txt.slice(0, 2000)) ? JSON.stringify(dxfToSpec(txt, f.name), null, 2) : txt;
+    $('apply').click(); if (!$('specErr').textContent) $('specErr').textContent = ''; }
+  catch (err) { $('specErr').textContent = '도면 파일 오류: ' + err.message; } });
 $('copy').addEventListener('click', async () => { const t = csv(); if (!t) return;
   try { await navigator.clipboard.writeText(t); $('copyMsg').textContent = '복사했습니다. 엑셀에 붙여넣으세요.'; } catch (e) { $('copyMsg').textContent = '이 화면에서는 복사가 막혀 있습니다.'; } });
 const OPT_IDS = ['oMat', 'oMk', 'oPx', 'oThr'];
