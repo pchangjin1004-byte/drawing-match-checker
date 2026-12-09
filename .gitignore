@@ -4,3 +4,4 @@ __pycache__/
 workspace/
 *.egg-info/
 .venv/
+설치기록.txt
