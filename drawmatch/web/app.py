@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from ..calc import CALCULATORS
 from ..calc.common import LOAD_FACTORS, REBAR
 from ..compliance import check_compliance
+from ..importer import compare_reference, import_sources
 from ..learn import build_profile, ocr_available, parse_instructions
 from ..match import compare_drawings, visual_diff
 from ..project import run_project
@@ -155,7 +156,25 @@ def api_run(payload: dict = Body(...)):
     except (ArithmeticError, np.linalg.LinAlgError, TypeError) as e:
         raise HTTPException(400, f"입력값으로 계산할 수 없습니다 ({type(e).__name__}: {e}) — 입력값을 확인하세요")
     s["id"] = pid
+    ref = payload.get("reference")
+    if ref:
+        s["reference"] = compare_reference(s, ref)
+        (PROJECTS / pid / "project.json").write_text(json.dumps(s, ensure_ascii=False, indent=1, default=str), "utf-8")
     return s
+
+
+@app.post("/api/import")
+async def api_import(files: list[UploadFile] = File(default=[]), text: str = Form(""), kind: str = Form("auto"),
+                     fallback: str = Form("lwall")):
+    """기존 구조계산서·내역서(엑셀·PDF·Word·이미지) 또는 붙여넣은 글에서 입력값·결과값 인식."""
+    folder = UPLOADS / dt.datetime.now().strftime("import-%Y%m%d-%H%M%S-%f")
+    paths = [await _save_upload(f, folder) for f in files if f.filename]
+    try:
+        return import_sources(paths, text, kind, fallback)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # 손상 파일 등
+        raise HTTPException(400, f"불러오기 실패 ({type(e).__name__}): {e}")
 
 
 @app.get("/api/projects")

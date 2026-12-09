@@ -69,6 +69,34 @@ textarea{width:100%;min-height:150px;resize:vertical}
 .toast{position:fixed;right:20px;bottom:20px;background:#1b2430;color:#fff;padding:10px 16px;border-radius:8px;display:none;max-width:420px}
 .scroll{max-height:520px;overflow:auto}
 #result{scroll-margin-top:64px}
+/* 불러오기 */
+.impTop{grid-template-columns:1fr 1fr}
+.pastebox{border:2px dashed #b9c4d6;border-radius:10px;padding:14px;min-height:84px;max-height:120px;overflow:hidden;color:var(--muted);background:#fffdf4;outline:none;font-size:13px}
+.pastebox:empty::before{content:attr(data-ph)}
+.pastebox:focus{border-color:var(--accent);background:#fff}
+input.applied,select.applied{background:#e8f0ff;border-color:var(--accent)}
+tr.chk td{background:#fffbea}
+.src{max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 떠 있는 창 (제목줄을 누른 채 끌어 이동) */
+.fwin{position:fixed;z-index:60;background:#fff;border:1px solid #c9d2e0;border-radius:10px;box-shadow:0 12px 40px #0003;display:flex;flex-direction:column;resize:both;overflow:hidden;min-width:280px;min-height:220px;width:560px;height:460px}
+.fwin>header{display:flex;align-items:center;gap:8px;background:var(--nav);color:#fff;padding:8px 10px;cursor:move;user-select:none;touch-action:none;font-size:13px}
+.fwin>header b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fwin>header button{background:#ffffff22;border:0;color:#fff;border-radius:6px;width:26px;height:26px;cursor:pointer;font-size:15px}
+.fwin.moving{opacity:.92;box-shadow:0 18px 50px #0004}
+.fwin .fbody{flex:1;min-height:0;display:flex;flex-direction:column}
+.fwin .fbody .pz{flex:1;height:auto}
+.fwin .facts{display:flex;gap:6px;flex-wrap:wrap;padding:8px;border-top:1px solid var(--line)}
+.fwin .facts .btn{padding:7px 10px;font-size:12px}
+.fwin pre{margin:0;padding:10px;overflow:auto;flex:1;font-size:12px;background:#f8fafc;white-space:pre}
+/* 이미지 보기 (누른 채 끌어 이동, 휠·두 손가락 확대, 두 번 눌러 맞춤) */
+.pz{position:relative;overflow:hidden;height:520px;background:#000;border-radius:8px;cursor:grab;touch-action:none;user-select:none}
+.pz.light{background:#fff;border:1px solid var(--line)}
+.pz.drag{cursor:grabbing}
+.pz>img{position:absolute;left:0;top:0;transform-origin:0 0;max-width:none;pointer-events:none;-webkit-user-drag:none}
+.pzbar{position:absolute;right:8px;top:8px;display:flex;gap:4px;z-index:2}
+.pzbar button{width:30px;height:30px;border:0;border-radius:6px;background:#ffffffdd;cursor:pointer;font-size:15px;box-shadow:0 1px 3px #0003}
+.pzhint{position:absolute;left:8px;bottom:8px;font-size:11px;color:#fff;background:#0008;padding:3px 7px;border-radius:5px;pointer-events:none}
+.pz.light .pzhint{color:#333;background:#fff9}
 .grid>*{min-width:0} .runGrid{grid-template-columns:400px minmax(0,1fr)}
 @media (max-width:1100px){.g4{grid-template-columns:repeat(2,1fr)}.g2,.g3{grid-template-columns:1fr}
   .runGrid{grid-template-columns:minmax(0,1fr)}
@@ -86,6 +114,8 @@ textarea{width:100%;min-height:150px;resize:vertical}
   .preview{max-height:none} .preview.zoom img{width:300%}
   .flow .arr{display:none} .flow .node{min-width:calc(50% - 4px)}
   .toast{left:12px;right:12px;max-width:none}
+  .impTop{grid-template-columns:minmax(0,1fr)} .pz{height:340px}
+  .fwin{width:94vw;height:70vh;left:3vw !important}
   input,select,textarea{font-size:16px}}
 </style>
 </head>
@@ -126,6 +156,15 @@ textarea{width:100%;min-height:150px;resize:vertical}
 <section class="page" id="page-run">
   <h1>구조계산 · 도면생성 · 내역산출</h1>
   <div class="sub">입력값을 넣고 실행하면 계산서(엑셀), 일반도(DXF), 내역서(엑셀), 검사 결과가 한 번에 만들어집니다. <span class="warn">●</span> 표시는 현장마다 확인해야 하는 값입니다.</div>
+  <div class="card" id="impCard" style="margin-bottom:14px">
+    <div class="row" style="justify-content:space-between"><h2 style="margin:0">기존 계산서 · 내역서 불러오기</h2><span class="small muted">찾은 값을 입력칸에 채우고, 실행하면 기존 결과와 비교합니다</span></div>
+    <div class="grid impTop" style="margin-top:10px">
+      <div class="drop" id="impDrop">파일을 끌어다 놓거나 클릭<br><span class="small">엑셀(xlsx) · PDF · Word(docx) · txt/csv · 이미지</span></div>
+      <div id="pasteBox" class="pastebox" contenteditable="true" data-ph="여기를 누르고 Ctrl+V — 엑셀 셀 복사, 화면 캡처 모두 됩니다 (휴대폰은 길게 눌러 붙여넣기). 다른 곳에서 Ctrl+V를 눌러도 붙여넣기 창이 열립니다."></div>
+    </div>
+    <input type="file" id="impFiles" multiple hidden accept=".xlsx,.xlsm,.xls,.pdf,.docx,.txt,.csv,.png,.jpg,.jpeg,.bmp,.webp,.tif,.tiff,.hwp">
+    <div id="impResult"></div>
+  </div>
   <div class="grid runGrid">
     <div class="card">
       <div class="row" style="margin-bottom:12px">
@@ -311,7 +350,7 @@ $('#resetBtn').onclick = buildForm;
 $('#runBtn').onclick = async () => {
   const b=$('#runBtn'); b.disabled=true; b.textContent='계산 중…';
   try{
-    const s = await api('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:KIND,params:readForm(),total_length:parseFloat($('#totalLen').value)})});
+    const s = await api('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:KIND,params:readForm(),total_length:parseFloat($('#totalLen').value),reference:(IMPORT&&$('#impUseRef')?.checked&&Object.keys(IMPORT.res.results).length)?IMPORT.res.results:null})});
     renderResult(s); toast('완료: 계산서·도면·내역서가 생성되었습니다');
     if(matchMedia('(max-width:1100px)').matches) $('#result').scrollIntoView({behavior:'smooth'});
   }catch(e){toast('오류: '+e.message,6000)}
@@ -322,7 +361,7 @@ $('#runBtn').onclick = async () => {
 function renderResult(s){
   LAST = s;
   const c = s.calc, sm = c.summary, base = `/files/projects/${s.id}/`;
-  const tabs = [['calc','구조계산서'],['dwg','도면'],['boq','내역서'],['qa','검사']];
+  const tabs = [['calc','구조계산서'],['dwg','도면'],['boq','내역서'],['qa','검사']].concat(s.reference?[['ref','기존 비교']]:[]);
   $('#result').innerHTML = `
     <div class="row" style="justify-content:space-between;margin-bottom:10px">
       <div><b>${esc(c.title)}</b> <span class="muted small">${s.load_type} · ${s.created.replace('T',' ')}</span></div>
@@ -337,10 +376,11 @@ function renderResult(s){
     ${c.needs_input.length?`<div class="small warn" style="margin:6px 0 10px">● 현장 확인 필요: ${c.needs_input.join(', ')}</div>`:''}
     <div class="tabs">${tabs.map(([k,l],i)=>`<button data-t="${k}" class="${i?'':'on'}">${l}</button>`).join('')}</div>
     <div id="tab-calc">${calcHTML(c)}</div>
-    <div id="tab-dwg" hidden>${s.files.png?`<div class="small muted" style="margin-bottom:6px">축척 1:${s.drawing.scale} · 치수스타일 ${s.drawing.dimstyle} · 클릭하면 확대</div><div class="preview" onclick="this.classList.toggle('zoom')"><img src="${base}${encodeURIComponent(s.files.png)}"></div>`:'미리보기 없음'}</div>
+    <div id="tab-dwg" hidden>${s.files.png?`<div class="small muted" style="margin-bottom:6px">축척 1:${s.drawing.scale} · 치수스타일 ${s.drawing.dimstyle}</div><div class="pz"><img src="${base}${encodeURIComponent(s.files.png)}"></div>`:'미리보기 없음'}</div>
     <div id="tab-boq" hidden>${boqHTML(s.quantities)}</div>
-    <div id="tab-qa" hidden>${qaHTML(s)}</div>`;
-  $$('#result .tabs button').forEach(b=>b.onclick=()=>{$$('#result .tabs button').forEach(x=>x.classList.toggle('on',x===b));tabs.forEach(([k])=>$('#tab-'+k).hidden=k!==b.dataset.t)});
+    <div id="tab-qa" hidden>${qaHTML(s)}</div>
+    ${s.reference?`<div id="tab-ref" hidden>${refHTML(s.reference)}</div>`:''}`;
+  $$('#result .tabs button').forEach(b=>b.onclick=()=>{$$('#result .tabs button').forEach(x=>x.classList.toggle('on',x===b));tabs.forEach(([k])=>$('#tab-'+k).hidden=k!==b.dataset.t); pzAll($('#result'))});
 }
 function calcHTML(c){
   return c.sections.map(sec => `<h3>${sec.no}. ${sec.title}</h3>` +
@@ -409,7 +449,7 @@ $('#cmpBtn').onclick = async () => {
       <div class="small">${list('A에만 있는 치수:',r.dims_only_a)}${list('B에만 있는 치수:',r.dims_only_b)}${list('A에만 있는 문자:',r.texts_only_a)}${list('B에만 있는 문자:',r.texts_only_b)}
       ${r.layer_diff.length?'<b>레이어별 객체 수 차이:</b> '+r.layer_diff.map(l=>`${esc(l.layer)} ${l.a}→${l.b}`).join(', '):''}</div>
       <div class="small muted" style="margin:8px 0 4px"><span class="ng">■ A에만</span> <span style="color:#1e5ae6">■ B에만</span> ■ 공통</div>
-      <div class="preview" style="background:#fff" onclick="this.classList.toggle('zoom')"><img src="${r.visual.url}"></div>`;
+      <div class="pz light"><img src="${r.visual.url}"></div>`; pzAll($('#cmpResult'));
   }catch(e){$('#cmpResult').innerHTML=`<span class="ng">${esc(e.message)}</span>`}
 };
 $('#chkBtn').onclick = async () => {
@@ -419,6 +459,177 @@ $('#chkBtn').onclick = async () => {
     $('#chkResult').innerHTML = `<div class="kpi"><div class="val ${pctCls(r.rate)}">${r.rate}%</div><div class="hint">${r.n_ok}/${r.n} 규칙 일치 (현재 프로파일 기준)</div></div>${compTable(r)}`;
   }catch(e){$('#chkResult').innerHTML=`<span class="ng">${esc(e.message)}</span>`}
 };
+
+// ---------------------------------------------------------------- 이미지 보기 (누른 채 끌어 이동)
+function panZoom(el){
+  const img = el.querySelector('img'); if(!img || el._pz) return; el._pz = true;
+  let sc=1, x=0, y=0, fitSc=1; const pts = new Map(); let pinch=null;
+  const apply = () => img.style.transform = `translate(${x}px,${y}px) scale(${sc})`;
+  const fit = () => { const W=el.clientWidth, H=el.clientHeight, iw=img.naturalWidth||1, ih=img.naturalHeight||1;
+    fitSc = Math.min(W/iw, H/ih); sc = fitSc; x = (W-iw*sc)/2; y = (H-ih*sc)/2; apply(); };
+  const zoomAt = (f, cx, cy) => { const ns = Math.min(Math.max(sc*f, fitSc*0.2), fitSc*40); x = cx-(cx-x)*ns/sc; y = cy-(cy-y)*ns/sc; sc = ns; apply(); };
+  const local = e => { const r = el.getBoundingClientRect(); return [e.clientX-r.left, e.clientY-r.top]; };
+  img.complete && img.naturalWidth ? fit() : img.addEventListener('load', fit, {once:true});
+  el.insertAdjacentHTML('beforeend', `<div class="pzbar"><button type="button" data-z="in" title="확대">＋</button><button type="button" data-z="out" title="축소">－</button><button type="button" data-z="fit" title="화면에 맞춤">⤢</button></div><div class="pzhint">누른 채 끌어 이동 · 휠/두 손가락 확대 · 두 번 눌러 맞춤</div>`);
+  el.querySelector('.pzbar').addEventListener('pointerdown', e => e.stopPropagation());
+  el.querySelector('.pzbar').onclick = e => { const z = e.target.dataset.z; if(!z) return;
+    if(z==='fit') fit(); else zoomAt(z==='in'?1.4:1/1.4, el.clientWidth/2, el.clientHeight/2); };
+  el.addEventListener('pointerdown', e => { el.setPointerCapture(e.pointerId); pts.set(e.pointerId, local(e)); el.classList.add('drag');
+    if(pts.size===2){ const [a,b]=[...pts.values()]; pinch = {d: Math.hypot(a[0]-b[0],a[1]-b[1])}; } });
+  el.addEventListener('pointermove', e => { if(!pts.has(e.pointerId)) return; const p = local(e), prev = pts.get(e.pointerId); pts.set(e.pointerId, p);
+    if(pts.size===1){ x += p[0]-prev[0]; y += p[1]-prev[1]; apply(); }
+    else if(pinch){ const [a,b]=[...pts.values()]; const d = Math.hypot(a[0]-b[0],a[1]-b[1]); zoomAt(d/pinch.d, (a[0]+b[0])/2, (a[1]+b[1])/2); pinch.d = d; } });
+  const up = e => { pts.delete(e.pointerId); if(pts.size<2) pinch=null; if(!pts.size) el.classList.remove('drag'); };
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  el.addEventListener('wheel', e => { e.preventDefault(); const [cx,cy] = local(e); zoomAt(e.deltaY<0?1.15:1/1.15, cx, cy); }, {passive:false});
+  el.addEventListener('dblclick', fit);
+  new ResizeObserver(() => { if(Math.abs(sc-fitSc)<1e-9) fit(); }).observe(el);
+}
+const pzAll = root => (root||document).querySelectorAll('.pz').forEach(panZoom);
+
+// ---------------------------------------------------------------- 떠 있는 창 (제목줄을 누른 채 끌어 이동)
+let WIN_Z = 60, WIN_N = 0;
+function openWin(title, bodyHTML, actions=[]){
+  const w = document.createElement('div'); w.className = 'fwin';
+  const off = (WIN_N++ % 6) * 28;
+  w.style.left = Math.max(8, Math.min(innerWidth-580, innerWidth/2-280) + off) + 'px';
+  w.style.top = Math.max(60, 90 + off) + 'px'; w.style.zIndex = ++WIN_Z;
+  w.innerHTML = `<header><b>${esc(title)}</b><button type="button" title="닫기">×</button></header><div class="fbody">${bodyHTML}</div>` +
+    (actions.length ? `<div class="facts">${actions.map((a,i)=>`<button type="button" class="btn ${a.sec?'sec':''}" data-i="${i}">${a.label}</button>`).join('')}</div>` : '');
+  document.body.appendChild(w);
+  const close = () => w.remove();
+  w.querySelector('header button').onclick = close;
+  w.querySelectorAll('.facts button').forEach(b => b.onclick = () => actions[b.dataset.i].run(w, close));
+  w.addEventListener('pointerdown', () => w.style.zIndex = ++WIN_Z);
+  const hd = w.querySelector('header'); let drag = null;
+  hd.addEventListener('pointerdown', e => { if(e.target.tagName==='BUTTON') return; hd.setPointerCapture(e.pointerId);
+    const r = w.getBoundingClientRect(); drag = {dx: e.clientX-r.left, dy: e.clientY-r.top}; w.classList.add('moving'); });
+  hd.addEventListener('pointermove', e => { if(!drag) return;
+    const nx = Math.min(Math.max(e.clientX-drag.dx, 40-w.offsetWidth), innerWidth-40), ny = Math.min(Math.max(e.clientY-drag.dy, 0), innerHeight-36);
+    w.style.left = nx+'px'; w.style.top = ny+'px'; });
+  const end = () => { drag = null; w.classList.remove('moving'); };
+  hd.addEventListener('pointerup', end); hd.addEventListener('pointercancel', end);
+  pzAll(w);
+  return w;
+}
+function goPage(name){ $$('nav button').find(b=>b.dataset.page===name).click(); }
+function setInputFile(input, file){ const dt = new DataTransfer(); dt.items.add(file); input.files = dt.files; }
+function openImageWin(file){
+  const url = URL.createObjectURL(file);
+  openWin(`붙여넣은 이미지 — ${file.name}`, `<div class="pz light"><img src="${url}"></div>`, [
+    {label:'값 읽기 (계산서·내역서)', run:(w)=>{ goPage('run'); doImport({files:[file]}); }},
+    {label:'도면학습에 추가', sec:true, run:(w,close)=>{ addFiles([file]); goPage('learn'); toast('도면학습 목록에 추가했습니다 — [학습 · 적용]을 누르세요'); close(); }},
+    {label:'비교 도면 A', sec:true, run:()=>{ setInputFile($('#cmpA'), file); goPage('check'); toast('일치검사 도면 A로 넣었습니다'); }},
+    {label:'비교 도면 B', sec:true, run:()=>{ setInputFile($('#cmpB'), file); goPage('check'); toast('일치검사 도면 B로 넣었습니다'); }},
+    {label:'이미지 저장', sec:true, run:()=>{ const a=document.createElement('a'); a.href=url; a.download=file.name; a.click(); }},
+  ]);
+}
+function openTextWin(text){
+  const n = text.split('\n').length;
+  openWin(`붙여넣은 글 (${n}줄)`, `<pre>${esc(text)}</pre>`, [
+    {label:'값 읽기 (계산서·내역서)', run:(w,close)=>{ goPage('run'); doImport({text}); close(); }},
+    {label:'지시사항에 넣기', sec:true, run:(w,close)=>{ const t=$('#instr'); t.value = (t.value?t.value+'\n':'') + text; goPage('learn'); t.dispatchEvent(new Event('input')); close(); }},
+  ]);
+}
+const stamp = () => new Date().toTimeString().slice(0,8).replace(/:/g,'');
+document.addEventListener('paste', e => {
+  const cd = e.clipboardData; if(!cd) return;
+  const tgt = e.target, inBox = tgt.closest && tgt.closest('#pasteBox');
+  const typing = !inBox && tgt.matches && tgt.matches('input,textarea,[contenteditable]');
+  const files = [...cd.files];
+  const img = files.find(f=>f.type.startsWith('image/'));
+  if(img && !files.some(f=>!f.type.startsWith('image/'))){ e.preventDefault();
+    const named = img.name && img.name!=='image.png' ? img : new File([img], `캡처-${stamp()}.png`, {type: img.type||'image/png'});
+    if(inBox){ doImport({files:[named]}); openImageWin(named); } else openImageWin(named); return; }
+  if(files.length){ e.preventDefault();
+    if($('#page-learn').classList.contains('active')) addFiles(files); else { goPage('run'); doImport({files}); } return; }
+  if(typing) return;
+  const text = cd.getData('text/plain');
+  if(text && text.trim()){ e.preventDefault(); if(inBox){ doImport({text}); } else openTextWin(text); }
+});
+
+// ---------------------------------------------------------------- 기존 계산서·내역서 불러오기
+let IMPORT = null;
+const impDrop = $('#impDrop');
+impDrop.onclick = () => $('#impFiles').click();
+$('#impFiles').onchange = e => { if(e.target.files.length) doImport({files:[...e.target.files]}); e.target.value=''; };
+impDrop.ondragover = e => {e.preventDefault(); impDrop.classList.add('over')};
+impDrop.ondragleave = () => impDrop.classList.remove('over');
+impDrop.ondrop = e => {e.preventDefault(); impDrop.classList.remove('over'); if(e.dataTransfer.files.length) doImport({files:[...e.dataTransfer.files]})};
+$('#pasteBox').addEventListener('input', e => e.target.textContent = '');
+function setKind(k){ $$('#kindSeg button').find(b=>b.dataset.k===k)?.click(); }
+function setLoad(l){ $$('#loadSeg button').find(b=>b.dataset.l===l)?.click(); }
+async function doImport({files=[], text=''}, kind='auto'){
+  const fd = new FormData(); files.forEach(f=>fd.append('files', f)); fd.append('text', text); fd.append('kind', kind); fd.append('fallback', KIND);
+  $('#impResult').innerHTML = '<div class="muted" style="margin-top:10px">인식 중…</div>';
+  $('#impCard').scrollIntoView({behavior:'smooth', block:'start'});
+  try{
+    const r = await api('/api/import', {method:'POST', body:fd});
+    IMPORT = {res:r, files, text};
+    if(r.kind !== KIND) setKind(r.kind);
+    if(r.load_type) setLoad(r.load_type);
+    renderImport();
+  }catch(e){ $('#impResult').innerHTML = `<div class="ng" style="margin-top:10px">${esc(e.message)}</div>`; }
+}
+function fieldLabel(k){ const m = META.fields[k]; return m ? m[0] : k; }
+function fieldUnit(k){ const m = META.fields[k]; return m ? m[1] : ''; }
+function renderImport(){
+  const r = IMPORT.res, cur = readForm();
+  const params = Object.entries(r.params);
+  const res = Object.entries(r.results);
+  const kindOpts = Object.entries(META.kinds).map(([k,l])=>`<option value="${k}" ${k===r.kind?'selected':''}>${l}</option>`).join('');
+  $('#impResult').innerHTML = `
+    <div class="row small" style="margin:10px 0 6px">
+      <span>불러온 자료: <b>${esc(r.sources.join(', ')||'-')}</b></span>
+      <span>· 형식 <b>${esc(META.kinds[r.kind])}</b>${r.kind!==r.kind_guess?' (직접 선택)':' (자동 인식)'}</span>
+      <span>· 하중 <b>${r.load_type==='rail'?'철도':r.load_type==='road'?'도로':'인식 못 함'}</b></span>
+      <span>· ${r.n_rows}줄 검사</span>
+      <label class="row" style="gap:4px">형식 바꿔 다시 인식 <select id="impKind" style="width:auto">${kindOpts}</select></label>
+    </div>
+    ${r.warnings.map(w=>`<div class="small warn">⚠ ${esc(w)}</div>`).join('')}
+    <div class="grid g2" style="margin-top:8px">
+      <div><h3 style="margin-top:0">입력값 ${params.length}개 ${r.total_length?'+ 시공 연장':''}</h3>
+        ${params.length||r.total_length ? `<div class="scroll" style="max-height:360px"><table><tr><th><input type="checkbox" id="impAll" checked style="width:auto"></th><th>항목</th><th class="num">인식값</th><th class="num">현재값</th><th>근거 (원문)</th></tr>
+        ${params.map(([k,v])=>`<tr class="${v.confidence==='check'?'chk':''}"><td><input type="checkbox" class="impChk" data-k="${k}" ${v.confidence==='check'?'':'checked'} style="width:auto"></td>
+          <td>${esc(fieldLabel(k))}<div class="small muted">${k}${v.note?' · '+esc(v.note):''}${v.others?` · 다른 값 ${v.others.slice(0,3).map(fmtv).join(', ')}`:''}</div></td>
+          <td class="num"><b>${fmtv(v.value)}</b> ${esc(fieldUnit(k))}</td><td class="num muted">${fmtv(cur[k])}</td><td class="small muted src" title="${esc(v.source)}">${esc(v.source)}</td></tr>`).join('')}
+        ${r.total_length?`<tr><td><input type="checkbox" class="impChk" data-k="__total_length" checked style="width:auto"></td><td>${KIND==='cpole'?'시공 개소 수':'시공 연장'}<div class="small muted">내역</div></td><td class="num"><b>${fmtv(r.total_length.value)}</b></td><td class="num muted">${esc($('#totalLen').value)}</td><td class="small muted src" title="${esc(r.total_length.source)}">${esc(r.total_length.source)}</td></tr>`:''}
+        </table></div>
+        <div class="small muted" style="margin:6px 0">노란 줄은 단위를 추정했거나 상식 범위를 벗어난 값이라 기본 선택에서 뺐습니다. 확인 후 선택하세요.</div>
+        <div class="row"><button type="button" class="btn" id="impApply">선택한 값 입력칸에 적용</button><button type="button" class="btn sec" id="impClear">지우기</button></div>`
+        : '<div class="muted small">찾은 입력값이 없습니다.</div>'}
+      </div>
+      <div><h3 style="margin-top:0">기존 결과값 ${res.length}개</h3>
+        ${res.length ? `<table><tr><th>항목</th><th class="num">기존 값</th><th>근거 (원문)</th></tr>${res.map(([k,v])=>`<tr><td>${esc(v.name)}</td><td class="num"><b>${fmtv(v.value)}</b></td><td class="small muted src" title="${esc(v.source)}">${esc(v.source)}</td></tr>`).join('')}</table>
+        <label class="small row" style="gap:6px;margin-top:8px"><input type="checkbox" id="impUseRef" checked style="width:auto"> 실행할 때 프로그램 결과와 비교 (결과의 [기존 비교] 탭)</label>
+        <div class="small muted">내역 수량은 시공 연장이 같아야 비교가 맞습니다.</div>`
+        : '<div class="muted small">찾은 결과값(안전율·지반반력·수량)이 없습니다.</div>'}
+      </div>
+    </div>`;
+  $('#impKind').onchange = e => doImport({files:IMPORT.files, text:IMPORT.text}, e.target.value);
+  $('#impAll')?.addEventListener('change', e => $$('.impChk').forEach(c=>c.checked=e.target.checked));
+  $('#impClear')?.addEventListener('click', () => { IMPORT=null; $('#impResult').innerHTML=''; });
+  $('#impApply')?.addEventListener('click', applyImport);
+}
+function fmtv(v){ return typeof v==='number' ? (Math.abs(v)>=1000 ? fmt(v,0) : String(+v.toFixed(4))) : esc(v ?? ''); }
+function applyImport(){
+  const r = IMPORT.res; let n = 0;
+  $$('#calcForm .applied').forEach(x=>{x.classList.remove('applied'); x.title='';});
+  $$('.impChk').forEach(c => { if(!c.checked) return; const k = c.dataset.k;
+    if(k==='__total_length'){ $('#totalLen').value = r.total_length.value; $('#totalLen').classList.add('applied'); n++; return; }
+    const el = $('#calcForm').elements[k]; if(!el) return; let v = r.params[k].value; if(typeof v==='number') v = +v.toFixed(4);
+    if(el.tagName==='SELECT'){ const o=[...el.options].find(o=>o.value===String(v)||o.text===String(v)); if(!o) return; el.value=o.value; }
+    else el.value = v;
+    el.classList.add('applied'); el.title = '불러온 값 — ' + r.params[k].source; n++; });
+  toast(`${n}개 값을 입력칸에 넣었습니다 (파란 칸). 확인 후 [실행]을 누르세요`, 4500);
+  $('#calcForm').scrollIntoView({behavior:'smooth', block:'start'});
+}
+function refHTML(ref){
+  return `<div class="small muted" style="margin-bottom:6px">기존 계산서·내역서 값과 프로그램 결과 비교 — 차이 ±${ref.tol_pct}% 이내 ${ref.n_ok}/${ref.n}항목</div>
+  <table><tr><th>항목</th><th class="num">기존</th><th class="num">프로그램</th><th class="num">차이</th><th>판정</th></tr>
+  ${ref.rows.map(x=>`<tr><td>${esc(x.name)}</td><td class="num">${fmtv(x.reference)}</td><td class="num">${x.ours==null?'<span class="muted">없음</span>':fmtv(x.ours)}</td><td class="num ${x.ok===false?'ng':''}">${x.diff_pct==null?'-':(x.diff_pct>0?'+':'')+x.diff_pct+'%'}</td><td>${x.ok==null?'<span class="muted small">비교 불가</span>':x.ok?'<span class="badge ok">일치</span>':'<span class="badge ng">차이</span>'}</td></tr>`).join('')}</table>
+  <p class="small warn">${esc(ref.note)}</p>`;
+}
 
 // ---------------------------------------------------------------- 시작
 (async()=>{

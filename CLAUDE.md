@@ -18,6 +18,7 @@
 - `drawmatch/drawing/generate.py` DXF 작도 (`drawing_spec` + `draw_generic`로 새 형식 추가), `render.py` PNG 미리보기
 - `drawmatch/standards.py` 기본 작도 표준과 `Profile` (우선순위: 지시사항 > 학습 > 기본표준)
 - `drawmatch/learn.py` 샘플 학습 + 지시사항 해석(`INSTRUCTION_RULES` 정규식 표)
+- `drawmatch/importer.py` 기존 계산서·내역서(xlsx·PDF·docx·이미지 OCR·붙여넣은 글)에서 입력값·결과값 인식(`INPUT_PATTERNS`/`RESULT_PATTERNS` 정규식 표, 단위 환산) + `compare_reference`
 - `drawmatch/compliance.py` 표준 적용률, `match.py` 일치검사, `quantity.py` 수량·내역, `project.py` 통합 파이프라인
 - `drawmatch/web/` FastAPI + 단일 `static/index.html`
 - `workspace/` 실행 산출물 (git 제외)

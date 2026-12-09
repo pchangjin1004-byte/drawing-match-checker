@@ -147,3 +147,94 @@ def test_compare_and_visual_diff(tmp_path):
     assert compare_drawings(a, a)["identical"]
     v = visual_diff(a, b, tmp_path / "d.png")
     assert v["diff_ratio"] > 0
+
+
+# ======================================================================= 기존 계산서·내역서 불러오기
+from drawmatch.calc import CALCULATORS  # noqa: E402
+from drawmatch.importer import compare_reference, extract, import_sources, rows_from_text  # noqa: E402
+
+PASTED = """U형 수로 구조계산서 (철도)
+내폭\t1,500\tmm
+내측 높이\t1.8\tm
+측벽 두께\t200\tmm
+콘크리트 설계기준강도 fck\t270\tkgf/cm²
+흙의 단위중량\t1.9\ttf/m³
+내부마찰각 φ = 30°
+허용지지력\t20\ttf/m²
+1\t철근가공조립\tSD400\tton\t2.5
+2\t레미콘\t25-24-15\tm3\t30.2
+총 연장 L = 60 m"""
+
+
+@pytest.mark.parametrize("kind", list(CALCULATORS))
+def test_import_own_report_roundtrip(tmp_path, kind):
+    """이 프로그램이 만든 계산서·내역서 엑셀을 다시 불러오면 입력값이 그대로, 결과는 100% 일치."""
+    s = run_project(kind, {}, tmp_path, total_length_m=30, preview=False)
+    r = import_sources([tmp_path / s["files"]["calc_xlsx"], tmp_path / s["files"]["boq_xlsx"]])
+    assert r["kind"] == kind
+    assert r["params"] and all(v["value"] == s["calc"]["inputs"][k] for k, v in r["params"].items())
+    c = compare_reference(s, r["results"])
+    assert c["n"] >= 3 and c["n_ok"] == c["n"]
+
+
+def test_import_pasted_text_units():
+    r = extract(rows_from_text(PASTED))
+    p = {k: v["value"] for k, v in r["params"].items()}
+    assert r["kind"] == "uflume" and r["load_type"] == "rail"
+    assert p["W_in"] == 1.5 and p["tw"] == 0.2 and p["Hw"] == 1.8 and p["phi"] == 30
+    assert p["fck"] == pytest.approx(26.478, abs=1e-3)          # kgf/cm² → MPa
+    assert p["gamma"] == pytest.approx(18.633, abs=1e-3)        # tf/m³ → kN/m³
+    assert p["qa"] == pytest.approx(196.133, abs=1e-3)          # tf/m² → kN/m²
+    assert r["total_length"]["value"] == 60
+    assert r["results"]["rebar"]["value"] == 2.5 and r["results"]["concrete"]["value"] == 30.2
+
+
+def test_import_detects_mismatch_and_suspect_values(tmp_path):
+    s = run_project("lwall", {}, tmp_path, total_length_m=20, preview=False)
+    c = compare_reference(s, {"fs_ot": {"name": "전도", "value": 1.0}, "concrete": {"name": "콘크리트", "value": 999}})
+    assert c["n"] == 2 and c["n_ok"] == 0 and all(x["ok"] is False for x in c["rows"])
+    r = extract(rows_from_text("L형 옹벽\n허용지지력 | 99999 | kN/m2\n벽체 상단 두께 | 250"))
+    assert r["params"]["qa"]["confidence"] == "check"           # 상식 범위 밖
+    assert r["params"]["t_top"]["value"] == 0.25 and r["params"]["t_top"]["confidence"] == "check"  # 단위 추정
+
+
+def test_import_keeps_current_kind_without_clue_and_warns(tmp_path):
+    assert extract(rows_from_text("허용지지력 200"), fallback="pcbox")["kind"] == "pcbox"
+    (tmp_path / "a.hwp").write_bytes(b"x")
+    (tmp_path / "b.xls").write_bytes(b"x")
+    r = import_sources([tmp_path / "a.hwp", tmp_path / "b.xls"])
+    assert len(r["warnings"]) == 2 and not r["params"]
+
+
+def test_import_api_and_run_reference(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from drawmatch.web.app import app
+    c = TestClient(app)
+    r = c.post("/api/import", data={"text": PASTED, "kind": "auto", "fallback": "lwall"}).json()
+    assert r["kind"] == "uflume" and "W_in" in r["params"]
+    params = {k: v["value"] for k, v in r["params"].items()} | {"load_type": "rail"}
+    s = c.post("/api/run", json={"kind": "uflume", "params": params, "total_length": 60,
+                                 "reference": r["results"]}).json()
+    assert s["reference"]["n"] == 2 and {x["key"] for x in s["reference"]["rows"]} == {"rebar", "concrete"}
+
+
+def test_import_ocr_image(tmp_path):
+    from drawmatch.learn import ocr_available
+    if not ocr_available():
+        pytest.skip("OCR(tesseract) 없음")
+    import glob
+    from PIL import Image, ImageDraw, ImageFont
+    fonts = glob.glob("/usr/share/fonts/**/NanumGothic.ttf", recursive=True)
+    if not fonts:
+        pytest.skip("한글 글꼴 없음")
+    font = ImageFont.truetype(fonts[0], 26)
+    lines = ["L형 옹벽 구조계산서", "전체 높이 H = 4.0 m", "저판 폭 B = 3.2 m", "허용지지력    250 kN/m2", "전도 안전율    2.85"]
+    im = Image.new("RGB", (800, 60 + 42 * len(lines)), "white")
+    d = ImageDraw.Draw(im)
+    for i, l in enumerate(lines):
+        d.text((30, 30 + 42 * i), l, fill="black", font=font)
+    im.save(tmp_path / "cap.png")
+    r = import_sources([tmp_path / "cap.png"])
+    p = {k: v["value"] for k, v in r["params"].items()}
+    assert p.get("H") == 4.0 and p.get("B") == 3.2 and p.get("qa") == 250
+    assert r["results"]["fs_ot"]["value"] == 2.85
