@@ -265,9 +265,16 @@ def test_default_colors_and_rebar_dims(tmp_path):
     doc = ezdxf.readfile(tmp_path / s["files"]["dxf"])
     ds = doc.dimstyles.get("DM-STD")
     assert (ds.dxf.dimclrd, ds.dxf.dimclre) == (1, 1)                      # 치수선·보조선 빨강
-    assert doc.layers.get("OUTLINE").color == 5                            # 구조물 파랑
+    assert doc.layers.get("OUTLINE").color == 4                            # 구조물 하늘색
     rebar = [e.dxf.text for e in doc.modelspace().query("DIMENSION") if "@" in e.dxf.text]
-    assert rebar and all(t == "D13@250" for t in rebar)                    # 배력철근 D13@250
+    # 철근 간격 치수: 간격수@간격=길이, 1,000 이상은 '.' 천단위 (예: 10@150=1.500)
+    assert rebar and all(__import__("re").fullmatch(r"\d+@\d+=\d{1,3}(\.\d{3})?", t) for t in rebar)
+    assert any("@250=" in t for t in rebar) and any(t.count(".") for t in rebar)
+    # 원형 기호 라벨: 원 안 기호 + 규격 H13 (SD400 → H), 지시선은 LEADER 레이어
+    msp = doc.modelspace()
+    assert len(msp.query('CIRCLE[layer=="LEADER"]')) >= 4
+    txt = [e.dxf.text for e in msp.query("TEXT")]
+    assert "W1" in txt and "H13" in txt and "H19" in txt
     assert s["compliance"]["rate"] == 100.0 and s["match"]["rate"] == 100.0
 
 
@@ -312,3 +319,91 @@ def test_auto_scale_overrides_fixed_instruction_scale(tmp_path):
     prof2, _ = build_profile([], "축척 1:200")
     s2 = run_project("lwall", {}, tmp_path / "f", profile=prof2, total_length_m=10, preview=False)
     assert s2["drawing"]["scale"] == 200
+
+
+# ---------------------------------------------------------------- 원형 기호 라벨·지시선·간격 체인
+@pytest.mark.parametrize("kind", ["lwall", "uflume", "pcbox", "cpole", "walkway", "vwall", "platform"])
+def test_leaders_do_not_cross_dimension_lines(tmp_path, kind):
+    from drawmatch.calc import CALCULATORS
+    from drawmatch.drawing.generate import generate_drawing
+    Inp, fn = CALCULATORS[kind]
+    res = generate_drawing(fn(Inp()), tmp_path / "d.dxf")
+    assert res["labels"] and all(l["cost"] is not None and l["cost"] < 1000 for l in res["labels"])
+    assert res["leader_dim_crossings"] == 0                 # 지시선 ↔ 치수선(문자 포함 띠) 교차 0
+    doc = ezdxf.readfile(tmp_path / "d.dxf")
+    assert len(doc.modelspace().query('CIRCLE[layer=="LEADER"]')) == len(res["labels"])
+
+
+def test_length_strip_and_chain_dims(tmp_path):
+    from drawmatch.calc import CALCULATORS
+    from drawmatch.drawing.generate import generate_drawing
+    Inp, fn = CALCULATORS["lwall"]
+    r = fn(Inp())
+    res = generate_drawing(r, tmp_path / "d.dxf")
+    strip = res["length_strip"]
+    assert strip, "길이방향 주철근 간격 줄"
+    L = r["geometry"]["length"]
+    for row in strip:   # 끝 + n@s=L + 끝 = PC 길이
+        n, s, tot = __import__("re").match(r"(\d+)@(\d+)=([\d.]+)", row["text"]).groups()
+        assert int(n) * int(s) == int(tot.replace(".", ""))
+        assert abs(2 * row["edge"] + int(tot.replace(".", "")) - L) < 1
+    texts = [e.dxf.text for e in ezdxf.readfile(tmp_path / "d.dxf").modelspace().query("DIMENSION")]
+    assert "2.000" in texts                                   # 천단위 '.'
+
+
+def test_truncated_pile_keeps_real_length(tmp_path):
+    s = run_project("platform", {}, tmp_path, total_length_m=10, preview=False)
+    assert s["match"]["rate"] == 100.0
+    doc = ezdxf.readfile(tmp_path / s["files"]["dxf"])
+    assert doc.header["$DIMSCALE"] <= 30                       # 긴 파일 때문에 단면이 작아지지 않음
+
+
+def test_match_detects_missing_bar_spacing(tmp_path):
+    from drawmatch.calc import CALCULATORS
+    from drawmatch.drawing.generate import generate_drawing
+    from drawmatch.match import check_drawing_vs_calc
+    Inp, fn = CALCULATORS["lwall"]
+    r = fn(Inp())
+    generate_drawing(r, tmp_path / "d.dxf")
+    bad = __import__("copy").deepcopy(r)
+    bad["rebar"]["stem"]["spacing"] = 125                      # 계산서 배근과 도면이 다르면
+    m = check_drawing_vs_calc(tmp_path / "d.dxf", bad)
+    assert any(i["name"] == "stem 배근" and not i["ok"] for i in m["items"])
+
+
+def _bubble_sample(path):
+    doc = ezdxf.new("R2010", setup=True)
+    msp = doc.modelspace()
+    doc.dimstyles.new("S1").dxf.dimscale = 20
+    msp.add_linear_dim(base=(0, -300), p1=(0, 0), p2=(2500, 0), dimstyle="S1", text="2,500").render()
+    for i, (mark, bar) in enumerate([("4-2", "D13"), ("1", "D19"), ("5", "D16")]):
+        c = (3000, 1000 * i)
+        msp.add_circle(c, 50, dxfattribs={"color": 3})
+        msp.add_text(mark, height=40).set_placement(c, align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+        msp.add_text(bar, height=50, dxfattribs={"color": 6}).set_placement((2800, 1000 * i + 10))
+    doc.saveas(path)
+    return path
+
+
+def test_learn_bubble_labels_and_thousands_sep(tmp_path):
+    prof, _ = build_profile([_bubble_sample(tmp_path / "b.dxf")])
+    R = prof.rules
+    assert R["dim"]["thousands_sep"] == ","
+    assert R["rebar"]["label_style"] == "bubble" and R["rebar"]["bar_prefix"] == "D"
+    assert R["color"]["leader"] == 3 and R["color"]["bar_text"] == 6
+    s = run_project("lwall", {}, tmp_path / "o", profile=prof, total_length_m=10, preview=False)
+    doc = ezdxf.readfile(tmp_path / "o" / s["files"]["dxf"])
+    txt = [e.dxf.text for e in doc.modelspace().query("TEXT")]
+    assert "D13" in txt and "H13" not in txt
+    assert "2,000" in [e.dxf.text for e in doc.modelspace().query("DIMENSION")]
+    assert s["match"]["rate"] == 100.0 and s["compliance"]["rate"] == 100.0
+
+
+def test_parse_bubble_label_instruction_sentence():
+    r = parse_instructions("구조물선은 하늘색으로 수정해주고 치수선에 철근이 여러개일경우 10@150=1.500처럼 철근 직경 간격 길이 "
+                           "표기해주고 , 철근 표기시 원안에 4-2넣고 H13 표기하기 또한, 지시선은 치수선과 겹치지않게 깔끔하게 처리")
+    R = r["rules"]
+    assert R["color"]["outline"] == 4 and R["rebar_dim"]["format"] == "{n}@{s}={L}"
+    assert R["dim"]["thousands_sep"] == "."
+    assert R["rebar"] == {"label_style": "bubble", "bar_prefix": "H", "leader_avoid": True}
+    assert not r["unparsed"]

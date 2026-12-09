@@ -5,13 +5,14 @@
 """
 from __future__ import annotations
 
+import math
 import re
 import statistics
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from .standards import Profile, rebar_dim_format_from_sample, set_path
+from .standards import Profile, rebar_dim_format_from_sample, set_path, thousands_sep_from_sample
 
 LAYER_KEYWORDS = {
     "OUTLINE": ["OUTLINE", "OUT", "외곽", "외형", "CONC", "CON"],
@@ -126,14 +127,35 @@ def parse_instructions(text: str) -> dict:
             set_path(rules, key, code)
             hit.append((key, code))
         # 철근 간격 치수 표기: "치수선에 D19@200", "철근 간격 표기 10@200=2000"
-        m = re.search(r"(D\d+\s*@\s*\d+(?:\s*\(\s*\d+\s*@\s*\d+\s*=\s*[\d,]+\s*\))?|\d+\s*@\s*\d+\s*=\s*[\d,]+"
-                      r"(?:\s*\(\s*D\d+\s*\))?|(?:CTC|C\.T\.C)\s*\d+)", line, re.I)
+        m = re.search(r"([DH]\d+\s*@\s*\d+(?:\s*\(\s*\d+\s*@\s*\d+\s*=\s*[\d,.]+\s*\))?|\d+\s*@\s*\d+\s*=\s*[\d,.]+"
+                      r"(?:\s*\(\s*[DH]\d+\s*\))?|(?:CTC|C\.T\.C)\s*\d+)", line, re.I)
         if m and re.search(r"치수|표기|간격|배근", line):
             fmt = rebar_dim_format_from_sample(m.group(1))
             if fmt:
                 set_path(rules, "rebar_dim.format", fmt)
                 set_path(rules, "rebar_dim.enabled", True)
                 hit += [("rebar_dim.format", fmt)]
+                sp = thousands_sep_from_sample(m.group(1))
+                if sp:   # 예시 '10@150=1.500' → 천단위 '.'
+                    set_path(rules, "dim.thousands_sep", sp)
+                    hit.append(("dim.thousands_sep", sp))
+        # 천단위 구분: "천단위 점", "천단위 콤마", "천단위 구분 없음"
+        m = re.search(r"천\s*단위\s*(?:구분)?\s*(?:은|는|을|를)?\s*(점|마침표|콤마|쉼표|없음|안\s*함|\.|,)", line)
+        if m:
+            sp = {"점": ".", "마침표": ".", ".": ".", "콤마": ",", "쉼표": ",", ",": ","}.get(m.group(1), "")
+            set_path(rules, "dim.thousands_sep", sp)
+            hit.append(("dim.thousands_sep", sp))
+        # 철근 표기: "원 안에 4-2 넣고 H13 표기" → 원형 기호 라벨 + 규격 머리글자
+        if re.search(r"원\s*(?:안|속|형)", line) and re.search(r"철근|기호|표기", line):
+            set_path(rules, "rebar.label_style", "bubble")
+            hit.append(("rebar.label_style", "bubble"))
+        m = re.search(r"(?<![\w@])([HD])\d{2}(?!\s*@)\s*(?:로|으로)?\s*표기", line)
+        if m:
+            set_path(rules, "rebar.bar_prefix", m.group(1))
+            hit.append(("rebar.bar_prefix", m.group(1)))
+        if re.search(r"지시선.{0,20}(?:겹치지|안\s*겹|피해|회피|깔끔)", line):
+            set_path(rules, "rebar.leader_avoid", True)
+            hit.append(("rebar.leader_avoid", True))
         if re.search(r"철근\s*(?:간격)?\s*치수\s*(?:없음|사용\s*안|미사용|빼)", line):
             set_path(rules, "rebar_dim.enabled", False)
             hit.append(("rebar_dim.enabled", False))
@@ -215,6 +237,8 @@ def learn_dxf(path: str | Path) -> dict:
     first_offsets = []
     colors: dict[str, Counter] = defaultdict(Counter)
     rebar_fmts = Counter()
+    seps = Counter()          # 천단위 구분 ('.', ',', '' = 구분 없음)
+    circles = []              # 원형 기호 라벨 후보 (중심, 반지름, 색)
 
     for e in msp:
         t = e.dxftype()
@@ -238,9 +262,17 @@ def learn_dxf(path: str | Path) -> dict:
             if fmt:
                 rebar_fmts[fmt] += 1
             try:
-                dim_values.append(round(e.get_measurement(), 3))
+                mv = e.get_measurement()
+                dim_values.append(round(mv, 3))
             except Exception:
-                pass
+                mv = None
+            dtxt = (e.dxf.get("text", "") or "").strip()
+            if mv is not None and abs(mv) >= 1000 and dtxt in ("", "<>"):
+                seps[""] += 1                                   # 측정값 그대로 → 2000
+            elif dtxt:
+                sp = thousands_sep_from_sample(dtxt)
+                if sp:
+                    seps[sp] += 1
             dimtype = e.dimtype & 7
             if dimtype in (0, 1):
                 angle = round(e.dxf.get("angle", 0.0)) % 180
@@ -259,8 +291,14 @@ def learn_dxf(path: str | Path) -> dict:
         elif t in ("TEXT", "MTEXT"):
             h = e.dxf.char_height if t == "MTEXT" else e.dxf.height
             content = e.plain_text() if t == "MTEXT" else e.dxf.text
+            ins = e.dxf.insert
+            if t == "TEXT" and (e.dxf.get("halign", 0) or e.dxf.get("valign", 0)):
+                ins = e.dxf.get("align_point", ins) or ins     # 가운데 정렬 문자는 정렬점이 실제 위치
             texts.append({"text": content, "height": h, "layer": e.dxf.layer,
-                          "style": e.dxf.get("style", "Standard")})
+                          "style": e.dxf.get("style", "Standard"), "pos": (ins.x, ins.y),
+                          "color": resolve_color(doc, e)})
+        elif t == "CIRCLE":
+            circles.append(((e.dxf.center.x, e.dxf.center.y), e.dxf.radius, resolve_color(doc, e)))
 
     scale = _median(obs["scale"]) or 1.0
     # 줄 간격
@@ -289,6 +327,31 @@ def learn_dxf(path: str | Path) -> dict:
         # 가장 가까운 줄들의 거리 (하위 사분위)
         fo = sorted(first_offsets)[: max(len(first_offsets) // 4, 1)]
         set_path(learned, "dim.first_offset", round(_median(fo), 2))
+
+    if seps:
+        set_path(learned, "dim.thousands_sep", seps.most_common(1)[0][0])
+    # 철근 표기: 원 안 기호(①, 4-2, W1) + 규격 문자(H13/D13) → 원형 기호 라벨 방식·머리글자·색
+    bar_txt = [tx for tx in texts if re.fullmatch(r"\s*([HD])\d{2}\s*(?:@\s*\d+)?\s*", tx["text"] or "")]
+    bubbles = 0
+    bubble_cols = Counter()
+    for (cx, cy), r, col in circles:
+        inside = [tx for tx in texts if tx.get("pos") and math.dist(tx["pos"], (cx, cy)) <= r * 1.05
+                  and re.fullmatch(r"\s*[A-Z]?\d{0,2}[A-Z]?(?:-\d{1,2})?\s*", tx["text"] or "")
+                  and (tx["text"] or "").strip()]
+        if inside and r / scale <= 6:
+            bubbles += 1
+            if col is not None:
+                bubble_cols[col] += 1
+    if bubbles >= 2:
+        set_path(learned, "rebar.label_style", "bubble")
+        if bubble_cols:
+            set_path(learned, "color.leader", bubble_cols.most_common(1)[0][0])
+    if bar_txt:
+        pre = Counter(re.match(r"\s*([HD])", tx["text"]).group(1) for tx in bar_txt)
+        set_path(learned, "rebar.bar_prefix", pre.most_common(1)[0][0])
+        bc = Counter(tx["color"] for tx in bar_txt if tx.get("color") is not None)
+        if bc:
+            set_path(learned, "color.bar_text", bc.most_common(1)[0][0])
 
     # 문자 높이 (출력 mm)
     paper_h = [round(tx["height"] / scale, 2) for tx in texts if tx["height"]]

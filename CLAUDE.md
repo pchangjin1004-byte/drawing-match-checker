@@ -15,7 +15,7 @@
 ## 구조
 - `drawmatch/calc/` 구조계산. `common.py`(재료·철근표·하중계수 `LOAD_FACTORS`·판정기준·토압·`design_flexure`), 형식별 `lwall.py` `uflume.py` `pcbox.py` `vwall.py` `cpole.py` `walkway.py` `platform.py`, `frame.py`(골조 강성도법), `piles.py`(H형강표·kh·Chang·헬리컬파일), `calc_meta.py`(대시보드 표시), `report.py`(엑셀). 새 형식은 `calc/__init__.py`의 `CALCULATORS`에 등록
 - `drawmatch/drawing/rebar.py` 단면 외곽·철근 배치 — 도면·철근상세표·내역이 **모두 이 데이터를 쓴다** (중복 계산 금지)
-- `drawmatch/drawing/generate.py` DXF 작도 (`drawing_spec` + `draw_generic`로 새 형식 추가), `render.py` PNG 미리보기
+- `drawmatch/drawing/generate.py` DXF 작도 (`drawing_spec` + `draw_generic`로 새 형식 추가), `layout.py` 철근 라벨 자동 배치(지시선↔치수선 비교차), `render.py` PNG 미리보기
 - `drawmatch/standards.py` 기본 작도 표준과 `Profile` (우선순위: 지시사항 > 학습 > 기본표준)
 - `drawmatch/learn.py` 샘플 학습 + 지시사항 해석(`INSTRUCTION_RULES` 정규식 표)
 - `drawmatch/importer.py` 기존 계산서·내역서(xlsx·PDF·docx·이미지 OCR·붙여넣은 글)에서 입력값·결과값 인식(`INPUT_PATTERNS`/`RESULT_PATTERNS` 정규식 표, 단위 환산) + `compare_reference`

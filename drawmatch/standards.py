@@ -25,6 +25,7 @@ DEFAULT_STANDARD: dict[str, Any] = {
         "first_offset": 10.0,    # 외형선 ~ 첫 치수선 거리 mm
         "text_gap": 0.8,         # 치수선~문자 간격 mm
         "decimals": 0,
+        "thousands_sep": ".",    # 1,000 이상 치수 문자 천단위 구분 ("." → 2.000, "," → 2,000, "" → 2000)
     },
     "text": {
         "font": "NanumGothic.ttf",
@@ -39,26 +40,33 @@ DEFAULT_STANDARD: dict[str, Any] = {
         "REBAR": {"color": 1, "lineweight": 35},
         "DIM": {"color": 3, "lineweight": 18},
         "TEXT": {"color": 2, "lineweight": 18},
-        "CENTER": {"color": 4, "lineweight": 13, "linetype": "CENTER"},
+        "CENTER": {"color": 3, "lineweight": 13, "linetype": "CENTER"},
         "HATCH": {"color": 8, "lineweight": 13},
         "TABLE": {"color": 7, "lineweight": 18},
         "BORDER": {"color": 7, "lineweight": 50},
+        "LEADER": {"color": 1, "lineweight": 18},
     },
     "rebar": {
         "cover_soil": 80.0,      # 흙에 접하는 면 피복 mm
         "cover_exposed": 50.0,   # 노출면 피복 mm
         "dot_radius": 0.6,       # 배력철근 점 반지름 (출력 mm)
+        "bar_prefix": "auto",    # 규격 표기 머리글자: auto(fy≥400 → H, 그 외 D) / H / D
+        "label_style": "bubble", # bubble: 원 안 기호 + 규격(H13) / leader: '기호 규격@간격' 한 줄
+        "leader_avoid": True,    # 지시선이 치수선·치수 문자와 겹치지 않게 라벨 위치 자동 선택
+        "length_dims": True,     # 단면 아래 길이방향 주철근 간격 치수 줄 (60|190|10@150=1.500|...)
     },
     "sheet": {"size": "A3", "width": 420.0, "height": 297.0, "margin": 10.0},
     # 색 (ACI 번호: 1 빨강, 2 노랑, 3 초록, 4 하늘, 5 파랑, 6 자홍, 7 흰/검정, 8 회색)
     "color": {
-        "outline": 5,            # 구조물(외형선) 파랑
+        "outline": 4,            # 구조물(외형선) 하늘색
         "dim_line": 1,           # 치수선 빨강
         "dim_ext": 1,            # 치수보조선 빨강
         "dim_text": 7,           # 치수 문자
+        "leader": 1,             # 철근 지시선·원 빨강
+        "bar_text": 2,           # 철근 규격 문자(H13) 노랑
     },
     # 철근 간격 치수 — 배력철근 줄을 치수선으로 표기 ({bar} 규격, {s} 간격, {n} 간격 수, {L} 길이, {mark} 기호)
-    "rebar_dim": {"enabled": True, "format": "{bar}@{s}"},
+    "rebar_dim": {"enabled": True, "format": "{n}@{s}={L}"},
     "scale_mode": "auto",        # auto: 단면 크기에 맞춰 축척 자동 / fixed: 지시사항 축척 고정
 }
 
@@ -88,6 +96,13 @@ RULE_LABELS = {
     "color.dim_ext": "치수보조선 색",
     "color.dim_text": "치수 문자 색",
     "rebar_dim.enabled": "철근 간격 치수 사용",
+    "dim.thousands_sep": "치수 천단위 구분",
+    "rebar.bar_prefix": "철근 규격 머리글자",
+    "rebar.label_style": "철근 표기 방식",
+    "rebar.leader_avoid": "지시선 치수선 회피",
+    "rebar.length_dims": "길이방향 철근 간격 치수",
+    "color.leader": "지시선 색",
+    "color.bar_text": "철근 규격 문자 색",
     "rebar_dim.format": "철근 간격 치수 표기",
     "scale_mode": "축척 결정 방식",
 }
@@ -165,14 +180,20 @@ class Profile:
 # ---------------------------------------------------------------- 철근 간격 치수 표기
 # 샘플 표기 → 서식. 위에서부터 먼저 맞는 것 (구체적인 것을 위에)
 REBAR_DIM_SAMPLES = [
-    (r"^D\d+\s*@\s*\d+\s*\(\s*\d+\s*@\s*\d+\s*=\s*[\d,]+\s*\)$", "{bar}@{s} ({n}@{s}={L})"),
-    (r"^\d+\s*@\s*\d+\s*=\s*[\d,]+\s*\(\s*D\d+\s*\)$", "{n}@{s}={L} ({bar})"),
-    (r"^D\d+\s*-\s*\d+\s*@\s*\d+$", "{bar}-{n}@{s}"),
-    (r"^D\d+\s*@\s*\d+$", "{bar}@{s}"),
-    (r"^\d+\s*@\s*\d+\s*=\s*[\d,]+$", "{n}@{s}={L}"),
+    (r"^[DH]\d+\s*@\s*\d+\s*\(\s*\d+\s*@\s*\d+\s*=\s*[\d,.]+\s*\)$", "{bar}@{s} ({n}@{s}={L})"),
+    (r"^\d+\s*@\s*\d+\s*=\s*[\d,.]+\s*\(\s*[DH]\d+\s*\)$", "{n}@{s}={L} ({bar})"),
+    (r"^[DH]\d+\s*-\s*\d+\s*@\s*\d+$", "{bar}-{n}@{s}"),
+    (r"^[DH]\d+\s*@\s*\d+$", "{bar}@{s}"),
+    (r"^\d+\s*@\s*\d+\s*=\s*[\d,.]+$", "{n}@{s}={L}"),
     (r"^\d+\s*@\s*\d+$", "{n}@{s}"),
     (r"^(?:CTC|C\.T\.C)\s*\d+$", "CTC {s}"),
 ]
+
+
+def thousands_sep_from_sample(text: str) -> str | None:
+    """'1.500' → '.', '1,500' → ',' (천단위 구분이 보이는 표기에서만)."""
+    m = re.search(r"(?<![\d.,])\d{1,3}([.,])\d{3}(?![\d.,])", text or "")
+    return m.group(1) if m else None
 
 
 def rebar_dim_format_from_sample(text: str) -> str | None:
@@ -184,14 +205,29 @@ def rebar_dim_format_from_sample(text: str) -> str | None:
     return None
 
 
-def format_rebar_dim(fmt: str, bar: str, s: float, n: int, L: float, mark: str = "") -> str:
-    vals = {"bar": bar, "s": f"{s:.0f}", "n": str(n), "L": f"{L:.0f}", "mark": mark}
+def fmt_len(v: float, sep: str = "") -> str:
+    """치수 문자: 1,000 이상은 천단위 구분 (sep='.' → 2.000)."""
+    t = f"{v:.0f}"
+    if sep and abs(v) >= 1000:
+        t = f"{v:,.0f}".replace(",", sep)
+    return t
+
+
+def bar_display(bar: str, prefix: str = "auto", fy: float = 400) -> str:
+    """D13 → H13 (고강도 SD400 이상) 등 도면 표기 규격."""
+    if prefix == "auto":
+        prefix = "H" if fy >= 400 else "D"
+    return re.sub(r"^[A-Z]+", prefix, bar) if prefix else bar
+
+
+def format_rebar_dim(fmt: str, bar: str, s: float, n: int, L: float, mark: str = "", sep: str = "") -> str:
+    vals = {"bar": bar, "s": f"{s:.0f}", "n": str(n), "L": fmt_len(L, sep), "mark": mark}
     return re.sub(r"\{(\w+)\}", lambda m: vals.get(m.group(1), m.group(0)), fmt)
 
 
 def rebar_dim_regex(fmt: str) -> re.Pattern:
     """서식 → 도면 문자 검사용 정규식."""
-    parts = {"bar": r"D\d+", "s": r"\d+", "n": r"\d+", "L": r"[\d,]+", "mark": r"\w+"}
+    parts = {"bar": r"[DH]\d+", "s": r"\d+", "n": r"\d+", "L": r"[\d,.]+", "mark": r"\w+"}
     rx = re.escape(fmt)
     for k, v in parts.items():
         rx = rx.replace(re.escape("{" + k + "}"), v)

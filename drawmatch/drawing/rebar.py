@@ -186,7 +186,7 @@ def _mk_main(bars, Lseg, mark, spec, pts, desc, closed_lap=False):
                  "label": True})
 
 
-def _mk_dots(bars, Lseg, mark, spec, dots, desc, label=False):
+def _mk_dots(bars, Lseg, mark, spec, dots, desc, label=True):
     bars.append({"mark": mark, "bar": spec["bar"], "kind": "dist", "desc": desc, "dots": dots, "points": [],
                  "length": Lseg - 2 * END_COVER, "count": len(dots), "spacing": spec["spacing"],
                  "db": bar_dia(spec["bar"]), "label": label})
