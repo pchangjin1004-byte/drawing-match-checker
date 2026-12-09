@@ -18,12 +18,13 @@ DEFAULT_STANDARD: dict[str, Any] = {
         "style_name": "DM-STD",
         "arrow": "DOT",          # 치수선 끝 표시: 점
         "arrow_size": 1.0,       # mm
-        "text_height": 2.0,      # 치수 문자 높이 mm
-        "ext_offset": 1.0,       # 치수보조선 띄움 (외형선에서) mm
-        "ext_extend": 2.0,       # 치수보조선 연장 (치수선 밖) mm
-        "row_spacing": 7.0,      # 치수선 여러 줄 간격 mm
-        "first_offset": 10.0,    # 외형선 ~ 첫 치수선 거리 mm
-        "text_gap": 0.8,         # 치수선~문자 간격 mm
+        # 아래 값은 사내 도면(도면학습_REV5.dxf, 일반도면_0030/0040 스타일)에서 학습한 출력 mm
+        "text_height": 3.0,      # 치수 문자 높이 mm
+        "ext_offset": 10.0,      # 치수보조선 띄움 (외형선에서) mm — 첫 치수선 20mm 중 앞 10mm는 비움
+        "ext_extend": 1.0,       # 치수보조선 연장 (치수선 밖) mm
+        "row_spacing": 10.0,     # 치수선 여러 줄 간격 mm
+        "first_offset": 20.0,    # 외형선(구조물) ~ 첫 치수선 거리 mm
+        "text_gap": 1.25,        # 치수선~문자 간격 mm
         "decimals": 0,
         "thousands_sep": ".",    # 1,000 이상 치수 문자 천단위 구분 ("." → 2.000, "," → 2,000, "" → 2000)
     },
@@ -31,13 +32,13 @@ DEFAULT_STANDARD: dict[str, Any] = {
         "font": "NanumGothic.ttf",
         "style_name": "DM-TEXT",
         "title_height": 5.0,
-        "note_height": 2.5,
+        "note_height": 3.0,
         "label_height": 3.0,
         "width_factor": 0.9,
     },
     "layers": {
         "OUTLINE": {"color": 7, "lineweight": 50},
-        "REBAR": {"color": 1, "lineweight": 35},
+        "REBAR": {"color": 6, "lineweight": 35},
         "DIM": {"color": 3, "lineweight": 18},
         "TEXT": {"color": 2, "lineweight": 18},
         "CENTER": {"color": 3, "lineweight": 13, "linetype": "CENTER"},
@@ -54,6 +55,12 @@ DEFAULT_STANDARD: dict[str, Any] = {
         "label_style": "bubble", # bubble: 원 안 기호 + 규격(H13) / leader: '기호 규격@간격' 한 줄
         "leader_avoid": True,    # 지시선이 치수선·치수 문자와 겹치지 않게 라벨 위치 자동 선택
         "length_dims": True,     # 단면 아래 길이방향 주철근 간격 치수 줄 (60|190|10@150=1.500|...)
+        "bubble_radius": 4.0,    # 기호 원 반지름 (출력 mm)
+        "bubble_shelf": "under", # under: 원이 선반 위에 얹힘(선반=원 아래 접선) / center: 선반이 원 중심을 지남
+        "shelf_length": 18.0,    # 선반 길이 (원 포함, 출력 mm) — 규격 문자가 길면 늘어남
+        "leader_horizontal": True,  # 지시선은 수평(선반 연장)을 우선
+        "leader_end": "tick",    # 지시선 끝 표시: tick(45° 사선) / none
+        "tick_size": 1.8,        # 사선 틱 길이 (출력 mm)
     },
     "sheet": {"size": "A3", "width": 420.0, "height": 297.0, "margin": 10.0},
     # 색 (ACI 번호: 1 빨강, 2 노랑, 3 초록, 4 하늘, 5 파랑, 6 자홍, 7 흰/검정, 8 회색)
@@ -64,6 +71,9 @@ DEFAULT_STANDARD: dict[str, Any] = {
         "dim_text": 7,           # 치수 문자
         "leader": 1,             # 철근 지시선·원 빨강
         "bar_text": 2,           # 철근 규격 문자(H13) 노랑
+        "bubble": 1,             # 기호 원·선반 빨강
+        "mark_text": 2,          # 원 안 기호 문자 노랑
+        "rebar": 6,              # 철근 자홍
     },
     # 철근 간격 치수 — 배력철근 줄을 치수선으로 표기 ({bar} 규격, {s} 간격, {n} 간격 수, {L} 길이, {mark} 기호)
     "rebar_dim": {"enabled": True, "format": "{n}@{s}={L}"},
@@ -103,6 +113,15 @@ RULE_LABELS = {
     "rebar.length_dims": "길이방향 철근 간격 치수",
     "color.leader": "지시선 색",
     "color.bar_text": "철근 규격 문자 색",
+    "color.bubble": "기호 원·선반 색",
+    "color.mark_text": "기호 문자 색",
+    "color.rebar": "철근 색",
+    "rebar.bubble_radius": "기호 원 반지름",
+    "rebar.bubble_shelf": "기호 원 위치",
+    "rebar.shelf_length": "선반 길이",
+    "rebar.leader_horizontal": "수평 지시선 우선",
+    "rebar.leader_end": "지시선 끝 표시",
+    "rebar.tick_size": "사선 틱 길이",
     "rebar_dim.format": "철근 간격 치수 표기",
     "scale_mode": "축척 결정 방식",
 }

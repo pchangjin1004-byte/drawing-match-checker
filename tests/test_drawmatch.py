@@ -70,7 +70,8 @@ def test_dimstyle_follows_standard(lwall_dxf):
     _, p = lwall_dxf
     doc = ezdxf.readfile(p)
     ds = doc.dimstyles.get("DM-STD")
-    assert ds.dxf.dimtxt == 2.0 and ds.dxf.dimexo == 1.0 and ds.dxf.dimexe == 2.0
+    # 사내 도면(REV5) 표준: 문자 3.0, 보조선 띄움 10, 연장 1.0 (출력 mm)
+    assert ds.dxf.dimtxt == 3.0 and ds.dxf.dimexo == 10.0 and ds.dxf.dimexe == 1.0
     assert ds.dxf.dimblk.upper().lstrip("_") == "DOT"
     assert ds.dxf.dimscale == doc.header["$DIMSCALE"]
 
@@ -78,8 +79,8 @@ def test_dimstyle_follows_standard(lwall_dxf):
 def test_learn_recovers_rules(lwall_dxf):
     _, p = lwall_dxf
     learned = learn_dxf(p)["learned"]
-    assert learned["dim"]["row_spacing"] == pytest.approx(7.0, abs=0.1)
-    assert learned["dim"]["first_offset"] == pytest.approx(10.0, abs=0.1)
+    assert learned["dim"]["row_spacing"] == pytest.approx(10.0, abs=0.1)
+    assert learned["dim"]["first_offset"] == pytest.approx(20.0, abs=0.1)
     assert learned["dim"]["arrow"] == "DOT"
 
 
@@ -106,7 +107,7 @@ def test_instructions_applied_100_percent(tmp_path, lwall_dxf):
 
 def test_compliance_detects_violation(lwall_dxf):
     _, p = lwall_dxf
-    r = check_compliance(p, Profile(instructions={"dim": {"text_height": 3.0}}))
+    r = check_compliance(p, Profile(instructions={"dim": {"text_height": 2.0}}))
     assert r["rate"] < 100
     assert not next(c for c in r["checks"] if c["key"] == "dim.text_height")["ok"]
 
@@ -285,7 +286,7 @@ def test_learn_colors_and_rebar_format_from_sample(tmp_path):
     s = run_project("uflume", {}, tmp_path / "o", profile=prof, total_length_m=10, preview=False)
     doc = ezdxf.readfile(tmp_path / "o" / s["files"]["dxf"])
     texts = [e.dxf.text for e in doc.modelspace().query("DIMENSION") if "@" in e.dxf.text]
-    assert texts and all(__import__("re").match(r"^\d+@\d+=\d+$", t) for t in texts)
+    assert texts and all(__import__("re").match(r"^\d+@\d+=\d{1,3}(\.\d{3})?$", t) for t in texts)
     assert doc.dimstyles.get("DM-STD").dxf.dimclrd == 3
     assert s["compliance"]["rate"] == 100.0
 
@@ -390,7 +391,7 @@ def test_learn_bubble_labels_and_thousands_sep(tmp_path):
     R = prof.rules
     assert R["dim"]["thousands_sep"] == ","
     assert R["rebar"]["label_style"] == "bubble" and R["rebar"]["bar_prefix"] == "D"
-    assert R["color"]["leader"] == 3 and R["color"]["bar_text"] == 6
+    assert R["color"]["bubble"] == 3 and R["color"]["bar_text"] == 6
     s = run_project("lwall", {}, tmp_path / "o", profile=prof, total_length_m=10, preview=False)
     doc = ezdxf.readfile(tmp_path / "o" / s["files"]["dxf"])
     txt = [e.dxf.text for e in doc.modelspace().query("TEXT")]
@@ -407,3 +408,60 @@ def test_parse_bubble_label_instruction_sentence():
     assert R["dim"]["thousands_sep"] == "."
     assert R["rebar"] == {"label_style": "bubble", "bar_prefix": "H", "leader_avoid": True}
     assert not r["unparsed"]
+
+
+def _rev5_like_sample(path):
+    """사내 도면 방식: DIMSCALE=1에 스타일을 모형 크기로(1:30 → 문자 90), 원이 선반 위, 45° 틱, 철근 자홍."""
+    doc = ezdxf.new("R2010", setup=True)
+    msp = doc.modelspace()
+    ds = doc.dimstyles.new("일반도면_0030")
+    ds.dxf.dimscale, ds.dxf.dimtxt, ds.dxf.dimexo, ds.dxf.dimexe, ds.dxf.dimasz, ds.dxf.dimgap = 1, 90, 300, 30, 30, 37.5
+    doc.layers.add("CS-CONC-MAJR", color=4)
+    doc.layers.add("CS-RBAR-MAJR", color=6)
+    doc.layers.add("CS-LEAL", color=1)
+    doc.layers.add("CS-TEXT", color=3)
+    doc.layers.add("DIM1", color=1)
+    msp.add_lwpolyline([(0, 0), (3000, 0), (3000, 400), (0, 400)], close=True, dxfattribs={"layer": "CS-CONC-MAJR"})
+    msp.add_line((100, 100), (2900, 100), dxfattribs={"layer": "CS-RBAR-MAJR"})
+    xs = [0, 1000, 3000]
+    for row in range(2):     # 첫 치수선 20mm(600), 줄 간격 10mm(300)
+        for a, b in (zip(xs, xs[1:]) if row == 0 else [(0, 3000)]):
+            msp.add_linear_dim(base=(0, -600 - 300 * row), p1=(a, 0), p2=(b, 0), dimstyle="일반도면_0030",
+                               dxfattribs={"layer": "DIM1"}).render()
+    msp.add_linear_dim(base=(0, -1200), p1=(0, 0), p2=(1200, 0), dimstyle="일반도면_0030", text="4@300=1.200",
+                       dxfattribs={"layer": "DIM1"}).render()
+    for i, (mark, bar) in enumerate([("4-2", "H13"), ("1", "H19"), ("5", "H13")]):
+        y = 1500 + 600 * i
+        cx = 3500
+        msp.add_circle((cx, y + 120), 120, dxfattribs={"layer": "CS-LEAL"})            # 원이 선반 위
+        msp.add_text(mark, height=90, dxfattribs={"layer": "CS-TEXT", "color": 2}).set_placement(
+            (cx, y + 120), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+        msp.add_line((cx - 150, y), (cx + 400, y), dxfattribs={"layer": "CS-LEAL"})    # 선반
+        msp.add_text(bar, height=90, dxfattribs={"layer": "CS-TEXT", "color": 2}).set_placement((cx + 192, y + 37))
+        msp.add_line((cx + 400, y), (cx + 565, y), dxfattribs={"layer": "CS-LEAL"})    # 수평 지시선
+        msp.add_line((cx + 546, y - 19), (cx + 584, y + 19), dxfattribs={"layer": "CS-LEAL"})  # 45° 틱
+    doc.saveas(path)
+    return path
+
+
+def test_learn_company_drawing_conventions(tmp_path):
+    from drawmatch.learn import learn_dxf
+    L = learn_dxf(_rev5_like_sample(tmp_path / "rev5.dxf"))["learned"]
+    d = L["dim"]
+    assert L["scale"] == 30
+    assert (d["text_height"], d["ext_offset"], d["ext_extend"], d["text_gap"]) == (3.0, 10.0, 1.0, 1.25)
+    assert d["first_offset"] == pytest.approx(20.0) and d["row_spacing"] == pytest.approx(10.0)
+    assert d["thousands_sep"] == "."
+    rb = L["rebar"]
+    assert rb["label_style"] == "bubble" and rb["bubble_radius"] == pytest.approx(4.0)
+    assert rb["bubble_shelf"] == "under" and rb["leader_end"] == "tick" and rb["leader_horizontal"] is True
+    assert L["color"]["rebar"] == 6 and L["color"]["outline"] == 4 and L["color"]["mark_text"] == 2
+    assert L["layer_map"]["REBAR"] == "CS-RBAR-MAJR" and L["layer_map"]["LEADER"] == "CS-LEAL"
+    # 학습 프로파일로 생성 → 사내 레이어·색·원 반지름 그대로, 적용률·일치율 100%
+    prof, _ = build_profile([tmp_path / "rev5.dxf"])
+    s = run_project("uflume", {}, tmp_path / "o", profile=prof, total_length_m=10, preview=False)
+    doc = ezdxf.readfile(tmp_path / "o" / s["files"]["dxf"])
+    circ = list(doc.modelspace().query('CIRCLE[layer=="CS-LEAL"]'))
+    assert circ and all(abs(c.dxf.radius - 4.0 * doc.header["$DIMSCALE"]) < 1e-6 for c in circ)
+    assert doc.layers.get("CS-RBAR-MAJR").color == 6
+    assert s["compliance"]["rate"] == 100.0 and s["match"]["rate"] == 100.0

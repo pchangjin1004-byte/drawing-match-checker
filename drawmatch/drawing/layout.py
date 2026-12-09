@@ -70,6 +70,7 @@ class LabelLayout:
         self.solid: list = []                # 콘크리트 (외곽, 구멍) 폐합선
         self.label_boxes: list = []
         self.leader_segs: list = []
+        self.horizontal = False              # 사내 도면처럼 수평 지시선(선반 연장) 우선
 
     def _inside_concrete(self, pts):
         inside = np.zeros(len(pts), bool)
@@ -161,7 +162,10 @@ class LabelLayout:
             cost += cross_cost(p1, p2)
             # 수평에 가까운 지시선은 선반과 겹쳐 보여 불리, 기울기 30~70°가 보기 좋다
             ang = np.degrees(np.arctan2(np.abs(p2[:, 1] - a[1]), np.abs(p2[:, 0] - a[0]) + 1e-9))
-            cost += np.where(ang < 20, 40, 0) + np.where(ang > 80, 15, 0)
+            if self.horizontal:   # 수평(선반이 철근까지 이어짐) 우선, 그 다음 30~60°
+                cost += np.where(ang < 2, 0, np.where((ang > 25) & (ang < 65), 12, 30))
+            else:
+                cost += np.where(ang < 20, 40, 0) + np.where(ang > 80, 15, 0)
             k = int(np.argmin(cost))
             if best is None or cost[k] < best[0]:
                 d = int(d_arr[idx[k]])

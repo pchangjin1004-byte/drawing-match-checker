@@ -23,6 +23,7 @@ LAYER_KEYWORDS = {
     "HATCH": ["HATCH", "해치", "지반"],
     "TABLE": ["TABLE", "표"],
     "BORDER": ["BORDER", "도곽", "FORM", "TITLE"],
+    "LEADER": ["LEAL", "LEADER", "LEAD", "지시"],
 }
 
 ARROW_ALIASES = {
@@ -220,6 +221,111 @@ def dim_colors(doc, e) -> dict:
             "color.dim_text": resolve_color(doc, e, ov.get("dimclrt", 0))}
 
 
+STD_SCALES = [10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 150, 200, 250, 300, 500]
+
+
+def dim_scale(style: str, dimscale: float, dimtxt: float | None) -> float:
+    """치수 하나의 도면 축척. DIMSCALE>1이면 그 값, 아니면 스타일 이름 끝 숫자(일반도면_0030 → 30),
+    그것도 없으면 문자 높이가 2.5~3.5mm가 되는 표준 축척 (모형 크기로 만든 스타일)."""
+    if dimscale and dimscale > 1.0001:
+        return float(dimscale)
+    m = re.search(r"(?<!\d)(\d{2,4})\s*$", style or "")
+    if m and 5 <= int(m.group(1)) <= 1000:
+        return float(int(m.group(1)))
+    if dimtxt and dimtxt > 10:
+        return float(min(STD_SCALES, key=lambda s: abs(dimtxt / s - 3.0)))
+    return 1.0
+
+
+def clean_dim_text(t: str, measured: float | None = None) -> str:
+    """치수 문자 서식 코드 제거: '\\A1;8@150=1.200' → '8@150=1.200', '3@150\\X=<>' → '3@150=<>'.
+    measured를 주면 '<>'를 측정값으로 바꾼다 (표기 형식 학습용)."""
+    t = re.sub(r"\\[AaCcHhQqTtWwFf][^;]*;", "", t or "")
+    t = t.replace("\\X", "").replace("\\P", " ").replace("{", "").replace("}", "").strip()
+    if measured is not None:
+        t = t.replace("<>", f"{measured:.0f}")
+    return t
+
+
+def learn_bubbles(msp, doc, texts, circles, scale) -> dict:
+    """원형 기호 라벨 학습: 원(반지름) 안 기호 문자, 선반 위치(원 아래 접선/원 중심), 지시선 각도·끝 표시(사선 틱)."""
+    out: dict = {}
+    lines = [((e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y), e) for e in msp.query("LINE")]
+    found = []
+    for (cx, cy), r, col in circles:
+        if not (1.5 <= r / scale <= 8):
+            continue
+        inside = [tx for tx in texts if tx.get("pos") and math.dist(tx["pos"], (cx, cy)) <= r * 1.05
+                  and re.fullmatch(r"\s*[A-Z]{0,2}\d{0,2}[A-Z]?(?:-\d{1,2})?\s*", tx["text"] or "")
+                  and (tx["text"] or "").strip()]
+        if not inside:
+            continue
+        rec = {"r": r / scale, "col": col, "mark_col": inside[0].get("color"), "mark_h": inside[0]["height"] / scale}
+        # 선반: 원과 x가 겹치는 수평선 — 원 아래 접선(under) 또는 중심 통과(center)
+        for a, b, e in lines:
+            if abs(a[1] - b[1]) > r * 0.05 or max(a[0], b[0]) < cx - r or min(a[0], b[0]) > cx + r:
+                continue
+            dy = a[1] - cy
+            if abs(dy + r) <= r * 0.25:
+                rec["shelf"] = "under"
+            elif abs(dy) <= r * 0.25:
+                rec["shelf"] = "center"
+            else:
+                continue
+            rec["shelf_col"] = resolve_color(doc, e)
+            far = a if abs(a[0] - cx) > abs(b[0] - cx) else b
+            rec["shelf_len"] = abs(a[0] - b[0]) / scale
+            # 지시선: 선반 끝에서 출발하는 선
+            for c, d, e2 in lines:
+                if e2 is e:
+                    continue
+                if math.dist(c, far) < r * 0.1 or math.dist(d, far) < r * 0.1:
+                    end = d if math.dist(c, far) < r * 0.1 else c
+                    ang = math.degrees(math.atan2(abs(end[1] - far[1]), abs(end[0] - far[0]) + 1e-9))
+                    rec.setdefault("angles", []).append(ang)
+                    rec["leader_col"] = resolve_color(doc, e2)
+                    # 끝 표시: 지시선 끝에서 짧은 45° 선 (사선 틱)
+                    for f, g, e3 in lines:
+                        L = math.dist(f, g) / scale
+                        mid = ((f[0] + g[0]) / 2, (f[1] + g[1]) / 2)
+                        # 지시선 위(끝 쪽 절반)에 놓인 짧은 45° 선 — 철근을 가리키는 틱
+                        t = ((mid[0] - far[0]) * (end[0] - far[0]) + (mid[1] - far[1]) * (end[1] - far[1])) / max(
+                            math.dist(far, end) ** 2, 1e-9)
+                        px, py = far[0] + (end[0] - far[0]) * t, far[1] + (end[1] - far[1]) * t
+                        if 0.8 <= L <= 4 and 0.5 <= t <= 1.05 and math.dist(mid, (px, py)) < r * 0.2:
+                            a3 = math.degrees(math.atan2(abs(g[1] - f[1]), abs(g[0] - f[0]) + 1e-9))
+                            if 30 <= a3 <= 60:
+                                rec["tick"] = L
+            break
+        found.append(rec)
+    if len(found) < 2:
+        return out
+    med = lambda v: round(statistics.median(v), 2)
+    out["rebar.label_style"] = "bubble"
+    out["rebar.bubble_radius"] = med([f["r"] for f in found])
+    shelves = Counter(f.get("shelf") for f in found if f.get("shelf"))
+    if shelves:
+        out["rebar.bubble_shelf"] = shelves.most_common(1)[0][0]
+    angs = [a for f in found for a in f.get("angles", [])]
+    if angs:   # 지시선 대부분이 수평이면 수평 지시선을 선호
+        out["rebar.leader_horizontal"] = sum(a <= 10 for a in angs) / len(angs) >= 0.3
+    ticks = [f["tick"] for f in found if f.get("tick")]
+    with_leader = sum(1 for f in found if f.get("angles"))
+    if len(ticks) >= max(2, with_leader // 5):
+        out["rebar.leader_end"] = "tick"
+        out["rebar.tick_size"] = med(ticks)
+    lens = [f["shelf_len"] for f in found if f.get("shelf_len")]
+    if lens:
+        out["rebar.shelf_length"] = med(lens)
+    for key, field in (("color.leader", "leader_col"), ("color.bubble", "col"), ("color.mark_text", "mark_col")):
+        c = Counter(f.get(field) for f in found if f.get(field) is not None)
+        if key == "color.bubble" and not c:
+            c = Counter(f.get("shelf_col") for f in found if f.get("shelf_col") is not None)
+        if c:
+            out[key] = c.most_common(1)[0][0]
+    return out
+
+
 def learn_dxf(path: str | Path) -> dict:
     import ezdxf
     from ezdxf.entities import Dimension
@@ -245,20 +351,22 @@ def learn_dxf(path: str | Path) -> dict:
         layer_use[t][e.dxf.layer] += 1
         if isinstance(e, Dimension):
             ov = e.override()
-            scale = ov.get("dimscale", 1.0) or 1.0
+            dsc = ov.get("dimscale", 1.0) or 1.0
+            # 치수 스타일을 모형 크기로 만든 도면(DIMSCALE=1, '일반도면_0030' 문자 90)은 축척을 스타일에서 읽는다
+            scale = dim_scale(e.dxf.get("dimstyle", ""), dsc, ov.get("dimtxt"))
+            k = dsc / scale     # 스타일 값 → 출력 mm
             obs["scale"].append(scale)
-            obs["dim.text_height"].append(ov.get("dimtxt", None))
-            obs["dim.ext_offset"].append(ov.get("dimexo", None))
-            obs["dim.ext_extend"].append(ov.get("dimexe", None))
-            obs["dim.arrow_size"].append(ov.get("dimasz", None))
-            obs["dim.text_gap"].append(ov.get("dimgap", None))
+            for key, var in (("dim.text_height", "dimtxt"), ("dim.ext_offset", "dimexo"),
+                             ("dim.ext_extend", "dimexe"), ("dim.arrow_size", "dimasz"), ("dim.text_gap", "dimgap")):
+                v = ov.get(var, None)
+                obs[key].append(None if v is None else v * k)
             obs["dim.decimals"].append(ov.get("dimdec", None))
             blk = (ov.get("dimblk", "") or ov.get("dimblk1", "") or "").upper().lstrip("_")
             arrows[ARROW_ALIASES.get(blk, blk or "CLOSED_FILLED")] += 1
             for k, v in dim_colors(doc, e).items():
                 if v is not None:
                     colors[k][v] += 1
-            fmt = rebar_dim_format_from_sample(e.dxf.get("text", "") or "")
+            fmt = rebar_dim_format_from_sample(clean_dim_text(e.dxf.get("text", "") or "", 1000))
             if fmt:
                 rebar_fmts[fmt] += 1
             try:
@@ -266,15 +374,13 @@ def learn_dxf(path: str | Path) -> dict:
                 dim_values.append(round(mv, 3))
             except Exception:
                 mv = None
-            dtxt = (e.dxf.get("text", "") or "").strip()
-            if mv is not None and abs(mv) >= 1000 and dtxt in ("", "<>"):
-                seps[""] += 1                                   # 측정값 그대로 → 2000
-            elif dtxt:
+            dtxt = clean_dim_text(e.dxf.get("text", "") or "")
+            if dtxt and "<>" not in dtxt:     # 직접 쓴 문자만 근거로 (CAD 측정값에는 천단위 기능이 없음)
                 sp = thousands_sep_from_sample(dtxt)
                 if sp:
                     seps[sp] += 1
             dimtype = e.dimtype & 7
-            if dimtype in (0, 1):
+            if dimtype in (0, 1) and not e.dxf.get("dimstyle", "").startswith("_"):
                 angle = round(e.dxf.get("angle", 0.0)) % 180
                 dp = e.dxf.defpoint
                 p1, p2 = e.dxf.get("defpoint2"), e.dxf.get("defpoint3")
@@ -301,6 +407,9 @@ def learn_dxf(path: str | Path) -> dict:
             circles.append(((e.dxf.center.x, e.dxf.center.y), e.dxf.radius, resolve_color(doc, e)))
 
     scale = _median(obs["scale"]) or 1.0
+    # 문자·기호 크기는 가장 많이 쓴 축척으로 환산 (뷰마다 축척이 다르면 다수결)
+    if obs["scale"]:
+        scale = Counter(obs["scale"]).most_common(1)[0][0]
     # 줄 간격
     spacings = []
     for groups in (h_lines, v_lines):
@@ -330,22 +439,11 @@ def learn_dxf(path: str | Path) -> dict:
 
     if seps:
         set_path(learned, "dim.thousands_sep", seps.most_common(1)[0][0])
-    # 철근 표기: 원 안 기호(①, 4-2, W1) + 규격 문자(H13/D13) → 원형 기호 라벨 방식·머리글자·색
+    # 철근 표기: 원 안 기호(①, 4-2, W1) + 규격 문자(H13/D13) → 원형 기호 라벨 방식·크기·색·지시선 모양
     bar_txt = [tx for tx in texts if re.fullmatch(r"\s*([HD])\d{2}\s*(?:@\s*\d+)?\s*", tx["text"] or "")]
-    bubbles = 0
-    bubble_cols = Counter()
-    for (cx, cy), r, col in circles:
-        inside = [tx for tx in texts if tx.get("pos") and math.dist(tx["pos"], (cx, cy)) <= r * 1.05
-                  and re.fullmatch(r"\s*[A-Z]?\d{0,2}[A-Z]?(?:-\d{1,2})?\s*", tx["text"] or "")
-                  and (tx["text"] or "").strip()]
-        if inside and r / scale <= 6:
-            bubbles += 1
-            if col is not None:
-                bubble_cols[col] += 1
-    if bubbles >= 2:
-        set_path(learned, "rebar.label_style", "bubble")
-        if bubble_cols:
-            set_path(learned, "color.leader", bubble_cols.most_common(1)[0][0])
+    bub = learn_bubbles(msp, doc, texts, circles, scale)
+    for k, v in bub.items():
+        set_path(learned, k, v)
     if bar_txt:
         pre = Counter(re.match(r"\s*([HD])", tx["text"]).group(1) for tx in bar_txt)
         set_path(learned, "rebar.bar_prefix", pre.most_common(1)[0][0])
@@ -358,7 +456,10 @@ def learn_dxf(path: str | Path) -> dict:
     if paper_h:
         cnt = Counter(paper_h)
         set_path(learned, "text.note_height", cnt.most_common(1)[0][0])
-        set_path(learned, "text.title_height", max(paper_h))
+        # 제목: 주기보다 1.5배 이상 큰 문자 중 가장 많이 쓴 높이 (도곽 표제 같은 최대 문자는 제외)
+        note = cnt.most_common(1)[0][0]
+        big = Counter(h for h in paper_h if h >= note * 1.5)
+        set_path(learned, "text.title_height", big.most_common(1)[0][0] if big else max(paper_h))
     # 글꼴
     style_names = Counter(tx["style"] for tx in texts)
     if style_names:
@@ -374,9 +475,11 @@ def learn_dxf(path: str | Path) -> dict:
     all_layers = [l.dxf.name for l in doc.layers]
     for logical, kws in LAYER_KEYWORDS.items():
         cands = [n for n in all_layers if n in used and any(k.upper() in n.upper() for k in kws)]
-        exact = [n for n in cands if n.upper() == logical]
-        if exact or cands:
-            layer_map[logical] = (exact or cands)[0]
+        if cands:   # 키워드가 맞는 레이어 중 실제로 가장 많이 쓴 것 (TEXT 23개 < CS-TEXT 238개)
+            cnt = lambda n: sum(c[n] for c in layer_use.values())
+            exact = [n for n in cands if n.upper() == logical]
+            best = max(cands, key=cnt)
+            layer_map[logical] = exact[0] if exact and cnt(exact[0]) >= cnt(best) * 0.5 else best
     # 키워드로 못 찾으면 엔티티 종류 다수결
     if "DIM" not in layer_map and layer_use["DIMENSION"]:
         layer_map["DIM"] = layer_use["DIMENSION"].most_common(1)[0][0]
@@ -390,6 +493,13 @@ def learn_dxf(path: str | Path) -> dict:
             c = resolve_color(doc, e)
             if c is not None:
                 colors["color.outline"][c] += 1
+    # 철근 색 — 철근 레이어 선·블록(점) 실제 색 다수결
+    bar_layer = layer_map.get("REBAR", "REBAR")
+    if bar_layer in doc.layers:
+        for e in msp.query(f'LWPOLYLINE LINE POLYLINE ARC INSERT CIRCLE[layer=="{bar_layer}"]'):
+            c = resolve_color(doc, e)
+            if c is not None:
+                colors["color.rebar"][c] += 1
     for k, cnt in colors.items():
         set_path(learned, k, cnt.most_common(1)[0][0])
     # 철근 간격 치수 표기 — 치수 문자 우선, 없으면 일반 문자

@@ -124,6 +124,8 @@ class Drafter:
                 attrs["color"] = int(col["dim_line"])
             if logical == "LEADER" and col.get("leader"):
                 attrs["color"] = int(col["leader"])
+            if logical == "REBAR" and col.get("rebar"):
+                attrs["color"] = int(col["rebar"])
             if a.get("linetype") and a["linetype"] in self.doc.linetypes:
                 attrs["linetype"] = a["linetype"]
             self.doc.layers.add(name, **attrs)
@@ -352,7 +354,8 @@ class Drafter:
                     self.bar_segs += [(x + ox - rr, y + oy, x + ox + rr, y + oy),
                                       (x + ox, y + oy - rr, x + ox, y + oy + rr)]
                     self.msp.add_circle((x + ox, y + oy), rr, dxfattribs={"layer": self.L("REBAR")})
-                    hatch = self.msp.add_hatch(color=1, dxfattribs={"layer": self.L("REBAR")})
+                    hatch = self.msp.add_hatch(color=int(self.r.get("color", {}).get("rebar", 1)),
+                                               dxfattribs={"layer": self.L("REBAR")})
                     hatch.paths.add_edge_path().add_arc((x + ox, y + oy), rr, 0, 360)
 
     def bar_label(self, b, anchor, target, ox=0.0, oy=0.0):
@@ -372,32 +375,52 @@ class Drafter:
             t += f"@{b['spacing']:.0f}"
         return t
 
-    def bubble(self, b, anchor, attach, d, fan=()):
-        """지시선(철근→선반 끝) + 선반 위 규격 문자(H13) + 선반 끝 원 안 기호."""
+    def _bubble_geom(self, b):
+        """기호 라벨 치수 (출력 mm → 모형): 원 반지름, 규격 문자 폭, 선반 길이, 상자 위/아래 높이."""
+        rc = self.r.get("rebar", {})
         nh = self.r["text"]["note_height"]
-        r = self.paper(nh * 1.1)
+        r = self.paper(rc.get("bubble_radius") or nh * 1.3)
+        tw = self.paper(len(self.bubble_text(b)) * nh * 0.8)
+        shelf = max(self.paper(rc.get("shelf_length", 0) or 0), tw + 2 * r + self.paper(3))
+        if rc.get("bubble_shelf", "under") == "under":
+            return r, tw, shelf, self.paper(0.6), 2 * r + self.paper(0.4)
+        return r, tw, shelf, r + self.paper(0.4), max(r, self.paper(nh + 1.2)) + self.paper(0.4)
+
+    def bubble(self, b, anchor, attach, d, fan=()):
+        """사내 도면 방식: 지시선(철근→선반 끝, 끝에 45° 사선) + 선반 + 선반 위 규격(H13) + 선반 끝 원 안 기호.
+        원은 선반 위에 얹히거나(under) 선반이 중심을 지난다(center)."""
+        rc = self.r.get("rebar", {})
+        col = self.r.get("color", {})
+        nh = self.r["text"]["note_height"]
+        r, tw, shelf, _, _ = self._bubble_geom(b)
         txt = self.bubble_text(b)
-        tw = self.paper(len(txt) * nh * 0.75 + 1.5)
         ax, ay = attach
         lay = {"layer": self.L("LEADER")}
+        ts = self.paper(rc.get("tick_size", 1.8)) / 2 / 1.4142
         for p in (anchor, *fan):
             self.msp.add_line(p, (ax, ay), dxfattribs=lay)
-        ex = ax + d * tw
-        self.msp.add_line((ax, ay), (ex, ay), dxfattribs=lay)
-        cx = ex + d * r
-        self.msp.add_circle((cx, ay), r, dxfattribs=lay)
-        t = self.text(b["mark"], (cx, ay), nh * (0.8 if len(b["mark"]) <= 2 else 0.62), "TEXT",
-                      TextEntityAlignment.MIDDLE_CENTER)
-        t.dxf.color = int(self.r.get("color", {}).get("dim_text", 7))
-        bt = self.text(txt, ((ax + ex) / 2, ay + self.paper(0.6)), nh, "TEXT", TextEntityAlignment.BOTTOM_CENTER)
-        bt.dxf.color = int(self.r.get("color", {}).get("bar_text", 2))
-        return (tw + 2 * r, r, max(r, self.paper(nh + 0.8)))
+            if rc.get("leader_end", "tick") == "tick":     # 철근 위치에 45° 사선 틱
+                self.msp.add_line((p[0] - ts, p[1] - ts), (p[0] + ts, p[1] + ts), dxfattribs=lay)
+        under = rc.get("bubble_shelf", "under") == "under"
+        ex = ax + d * shelf
+        cx = ex - d * (r + self.paper(1.0))
+        cy = ay + r if under else ay
+        bub = dict(lay)
+        if col.get("bubble") and int(col["bubble"]) != int(col.get("leader", col["bubble"])):
+            bub["color"] = int(col["bubble"])
+        self.msp.add_line((ax, ay), (ex, ay), dxfattribs=bub)
+        self.msp.add_circle((cx, cy), r, dxfattribs=bub)
+        mh = min(nh, 1.7 * (r / self.scale) / (0.75 * max(len(b["mark"]), 2)))   # 원 안에 들어가는 높이
+        t = self.text(b["mark"], (cx, cy), mh, "TEXT", TextEntityAlignment.MIDDLE_CENTER)
+        t.dxf.color = int(col.get("mark_text", col.get("dim_text", 7)))
+        tx_c = (ax + (cx - d * r)) / 2
+        bt = self.text(txt, (tx_c, ay + self.paper(1.2)), nh, "TEXT", TextEntityAlignment.BOTTOM_CENTER)
+        bt.dxf.color = int(col.get("bar_text", 2))
+        return shelf
 
     def label_size(self, b):
-        nh = self.r["text"]["note_height"]
-        r = self.paper(nh * 1.1)
-        tw = self.paper(len(self.bubble_text(b)) * nh * 0.75 + 1.5)
-        return tw + 2 * r + self.paper(0.5), r + self.paper(0.5), max(r, self.paper(nh + 0.8)) + self.paper(0.5)
+        r, tw, shelf, hb, ha = self._bubble_geom(b)
+        return shelf + self.paper(0.5), hb, ha
 
     def section_bbox(self):
         xs = [v for s in self.geom_segs + self.bar_segs for v in (s[0], s[2])]
@@ -431,8 +454,15 @@ class Drafter:
         for b in targets:
             anchors = self._anchors(b, ox, oy)
             size = self.label_size(b)
-            res = lay.best(anchors, size, region, step, self.paper(5), self.paper(16)) if rcfg.get(
+            lay.horizontal = bool(rcfg.get("leader_horizontal", True))
+            res = lay.best(anchors, size, region, step, self.paper(4), self.paper(10)) if rcfg.get(
                 "leader_avoid", True) else None
+            if res is not None and res[-1] >= 1000:   # 겹침이 남으면 더 넓은 영역·긴 지시선으로 다시
+                wide = (region[0] - self.paper(40), region[1] - self.paper(40),
+                        region[2] + self.paper(40), region[3] + self.paper(30))
+                res2 = lay.best(anchors, size, wide, step, self.paper(4), self.paper(10), max_len=self.paper(140))
+                if res2 is not None and res2[-1] < res[-1]:
+                    res = res2
             if res is None:     # 자리가 없으면 오른쪽 치수 바깥 열
                 anc = anchors[len(anchors) // 2]
                 attach = (self.right_of(x1 + self.paper(25), 0), anc[1] + self.paper(8))
@@ -440,7 +470,8 @@ class Drafter:
             else:
                 anc, attach, d, _, cost = res
             fan = lay.clean_fan(attach, self._fan(b, anc, ox, oy))
-            w, hb, ha = self.bubble(b, anc, attach, d, fan)
+            self.bubble(b, anc, attach, d, fan)
+            w, hb, ha = self.label_size(b)
             bx0 = attach[0] if d > 0 else attach[0] - w
             box = (bx0, attach[1] - hb, bx0 + w, attach[1] + ha)
             lay.commit(box, [(p[0], p[1], attach[0], attach[1]) for p in (anc, *fan)])
@@ -462,9 +493,10 @@ class Drafter:
             segs = [(p, q) for p, q in zip(pts, pts[1:]) if math.dist(p, q) > self.paper(4)]
             out = [(p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f) for p, q in segs
                    for f in (0.2, 0.35, 0.5, 0.65, 0.8)]
-        else:
-            run = _longest_run([(x + ox, y + oy) for x, y in b["dots"]])
+        else:   # 배력철근: 모든 점이 후보 (가장자리 줄에만 묶이지 않게), 양 끝 모서리 점은 제외
+            run = [(x + ox, y + oy) for x, y in b["dots"]]
             out = run[1:-1] or run
+            k_max = 24
         if len(out) > k_max:
             out = [out[round(i * (len(out) - 1) / (k_max - 1))] for i in range(k_max)]
         return out
@@ -473,11 +505,11 @@ class Drafter:
         """배력철근은 인접 점 2개에도 지시선을 뻗어 같은 철근 줄임을 보인다."""
         if b["kind"] == "main":
             return ()
-        run = _longest_run([(x + ox, y + oy) for x, y in b["dots"]])
-        if anc not in run:
-            return ()
-        i = run.index(anc)
-        return tuple(run[j] for j in (i - 1, i + 1) if 0 <= j < len(run))
+        import math
+        pts = [(x + ox, y + oy) for x, y in b["dots"]]
+        near = sorted((p for p in pts if 1e-6 < math.dist(p, anc) <= b["spacing"] * 1.6),
+                      key=lambda p: math.dist(p, anc))
+        return tuple(near[:2])
 
     # ------------------------------------------------------------ 길이방향 주철근 간격 (단면 아래 치수 줄)
     def length_strip(self, bars, length, x0, y_top, max_w):
@@ -588,7 +620,13 @@ def _place(dr: Drafter, w: float, h: float):
     """시트 왼쪽 위 영역에 단면 배치 원점."""
     sh = dr.r["sheet"]
     m = dr.paper(sh["margin"])
-    return m + dr.paper(45), dr.paper(sh["height"]) - m - dr.paper(30) - h
+    return m + dr.paper(_top_band(dr) + 5), dr.paper(sh["height"]) - m - dr.paper(_top_band(dr)) - h
+
+
+def _top_band(dr: Drafter) -> float:
+    """단면 위쪽 여백 (출력 mm): 치수 2줄 + 제목."""
+    d = dr.r["dim"]
+    return d["first_offset"] + d["row_spacing"] + dr.r["text"]["title_height"] + 12
 
 
 def draw_lwall(result: dict, dr: Drafter):
@@ -737,8 +775,8 @@ def draw_generic(result: dict, dr: Drafter):
     ymax = max(p[1] for p in pts)
     sh = dr.r["sheet"]
     m = dr.paper(sh["margin"])
-    ox = m + dr.paper(45) - xmin
-    oy = dr.paper(sh["height"]) - m - dr.paper(30) - ymax
+    ox = m + dr.paper(_top_band(dr) + 5) - xmin
+    oy = dr.paper(sh["height"]) - m - dr.paper(_top_band(dr)) - ymax
     P = lambda x, y: (x + ox, y + oy)
     for lp, _ in loops:
         dr.poly([P(*p) for p in lp], "OUTLINE", closed=True)
@@ -795,7 +833,10 @@ def generate_drawing(result: dict, path: str | Path, profile: Profile | None = N
     if "scale" in profile.instructions and profile.instructions.get("scale_mode") != "auto":
         scale = None
     else:
-        scale = auto_scale(*_extent(g), box=(150.0, 150.0))
+        # 작도 영역에서 치수 줄 폭(첫 치수선 + 2줄)을 양쪽에서 뺀 크기 안에 단면이 들어가게
+        dr0 = profile.rules["dim"]
+        band = dr0["first_offset"] + 2 * dr0["row_spacing"]
+        scale = auto_scale(*_extent(g), box=(max(80.0, 210.0 - 2 * band), max(80.0, 195.0 - 2 * band)))
         # 길이방향 철근 간격 줄(단면 아래)이 시트 폭에 들어가도록
         if profile.rules.get("rebar", {}).get("length_dims", True):
             while g["length"] / scale > 165 and scale < STANDARD_SCALES[-1]:
