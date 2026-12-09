@@ -23,6 +23,28 @@ KIND_TITLE = {"lwall": "L형 옹벽 일반도", "uflume": "U형 수로 일반도
 STANDARD_SCALES = [10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 150, 200]
 
 
+def free_scale(width_mm: float, height_mm: float, box=(230.0, 170.0), step: int = 1,
+               min_scale: float = 1.0) -> int:
+    """임의 축척: 작도영역을 채우는 가장 큰 표시배율 (step 단위로 올림, 예 1:21.3 → 1:22).
+    표준 축척으로 맞추면 단면이 많이 작아질 때(작은 단면) 쓴다."""
+    import math
+    fit = max(width_mm / box[0], height_mm / box[1], min_scale, 1.0)
+    step = max(int(step or 1), 1)
+    return int(math.ceil(fit / step - 1e-9) * step)
+
+
+def pick_scale(width_mm: float, height_mm: float, box, free: bool = True, step: int = 1,
+               min_scale: float = 1.0) -> int:
+    """표준 축척이 단면을 8% 넘게 줄이면 임의 축척으로 확대."""
+    std = auto_scale(width_mm, height_mm, box)
+    while std < min_scale and std < STANDARD_SCALES[-1]:
+        std = next(s for s in STANDARD_SCALES if s > std)
+    if not free:
+        return std
+    fr = free_scale(width_mm, height_mm, box, step, min_scale)
+    return fr if fr < std / 1.08 else std
+
+
 def auto_scale(width_mm: float, height_mm: float, box=(230.0, 170.0)) -> int:
     """단면이 시트 작도영역(box, 출력 mm)에 들어가는 가장 큰 표시배율의 표준 축척."""
     for s in STANDARD_SCALES:
@@ -108,6 +130,9 @@ class Drafter:
         self.geom_segs: list = []
         self.bar_segs: list = []
         self.fy = 400.0
+        self.row_shift: dict[str, int] = {}
+        self._short_side: dict = {}             # 짧은 치수 문자가 바깥 높은 쪽을 차지한 위치 (줄별)
+        self._row_spans: dict = {}              # 줄별 이미 그린 치수 구간   # 철근 간격 체인이 차지한 안쪽 줄 수 (쪽별)
 
     # ------------------------------------------------------------ setup
     def _setup_layers(self):
@@ -189,6 +214,30 @@ class Drafter:
     def _dim(self, p1, p2, base, vertical, text=None):
         """치수 하나 (DM-STD) + 라벨 배치용 장애물 기록."""
         kw = {"text": text} if text else {}
+        d = self.r["dim"]
+        span = abs((p2[1] - p1[1]) if vertical else (p2[0] - p1[0]))
+        label0 = text or f"{span:.0f}"
+        tw0 = self.paper(len(label0) * d["text_height"] * 0.85)
+        key = ("v" if vertical else "h", round(base, 3))
+        lo, hi = sorted(((p1[1], p2[1]) if vertical else (p1[0], p2[0])))
+        spans = self._row_spans.setdefault(key, [])
+        if text and "=" in text and "@" in text and span < tw0 + self.paper(1.5):
+            # 철근 체인 문자가 안 들어가면 사내 도면처럼 두 줄: 치수선 위 '2@250', 아래 '=535'
+            a_, b_ = text.split("=", 1)
+            text = f"{a_}\\X={b_}"
+            kw["text"] = text
+            tw0 = self.paper(max(len(a_), len(b_) + 1) * d["text_height"] * 0.85)
+        if span < tw0 + self.paper(1.5):
+            # 짧은 숫자: 보조선 바깥 중 이웃 치수가 없는 쪽으로 (체인은 낮은 쪽부터 그리므로 낮은 쪽이 차 있으면 높은 쪽)
+            low_taken = any(abs(h - lo) < 1e-6 or (l < lo < h) for l, h in spans) or self._short_side.get(key) == lo
+            side = "high" if low_taken else "low"
+            c = (lo - tw0 * 0.6 - self.paper(0.5)) if side == "low" else (hi + tw0 * 0.6 + self.paper(0.5))
+            if side == "high":
+                self._short_side[key] = hi       # 다음 치수의 낮은 쪽 자리를 차지
+            th = self.paper(d["text_height"] * 0.5 + d["text_gap"])
+            kw["location"] = (base - th, c) if vertical else (c, base + th)
+            kw["override"] = {"dimtmove": 2}
+        spans.append((lo, hi))
         if vertical:
             dim = self.msp.add_linear_dim(base=(base, p1[1]), p1=p1, p2=p2, angle=90, dimstyle=self.dimstyle,
                                           dxfattribs={"layer": self.L("DIM")}, **kw)
@@ -224,16 +273,20 @@ class Drafter:
         t.set_placement(pos, align=align)
         return t
 
-    def hdim(self, x1, x2, y_ref, row, below=True, text=None):
+    def hdim(self, x1, x2, y_ref, row, below=True, text=None, shift=True):
         d = self.r["dim"]
+        if shift:
+            row += self.row_shift.get("below" if below else "above", 0)
         off = self.paper(d["first_offset"] + row * d["row_spacing"])
         base_y = y_ref - off if below else y_ref + off
         self._dim((x1, y_ref), (x2, y_ref), base_y, False, text or self.dim_text(abs(x2 - x1)))
         self._track("below" if below else "above", base_y)
 
-    def vdim(self, y1, y2, x_ref, row, left=True, text=None):
+    def vdim(self, y1, y2, x_ref, row, left=True, text=None, shift=True):
         d = self.r["dim"]
-        off = self.paper(d["first_offset"] + row * d["row_spacing"])
+        if shift:
+            row += self.row_shift.get("left" if left else "right", 0)
+        off = self.paper(d["first_offset"] + self.side_zone() + row * d["row_spacing"])
         base_x = x_ref - off if left else x_ref + off
         self._dim((x_ref, y1), (x_ref, y2), base_x, True, text or self.dim_text(abs(y2 - y1)))
         self._track("left" if left else "right", base_x)
@@ -257,35 +310,39 @@ class Drafter:
         self.extent[side] = coord if cur is None else outer(cur, coord)
 
     # ------------------------------------------------------------ 철근 간격 치수
-    def rebar_dims(self, bars, loops, ox=0.0, oy=0.0):
-        """배력철근(점) 줄마다 가장 긴 직선 구간에 간격 치수를 넣는다. 문자는 rebar_dim.format.
-        치수선은 가장 가까운 콘크리트 면 바깥에 두고, 그 면이 단면 외곽이면 기존 치수 줄 바깥에 둔다."""
+    def side_zone(self) -> float:
+        """좌·우 치수의 라벨 자리 (출력 mm): 구조물과 치수선 사이에 기호 라벨이 들어간다."""
+        return float(self.r["dim"].get("label_zone", 0) or 0)
+
+    def rebar_dim_plan(self, bars, loops):
+        """철근 간격 치수 계획 (단면 좌표). 배력철근 줄마다 가장 긴 직선 구간 → 놓을 쪽(side)·외곽 여부.
+        같은 쪽에 같은 문자(앞·뒷면 같은 간격)가 반복되면 하나만 남긴다 (사내 도면: 쪽마다 철근 체인 한 줄)."""
         cfg = self.r.get("rebar_dim", {})
         if not cfg.get("enabled", True):
             return []
-        segs = [((a[0] + ox, a[1] + oy), (b[0] + ox, b[1] + oy))
-                for lp in loops for a, b in zip(lp, lp[1:] + lp[:1])]
+        segs = [(a, b) for lp in loops for a, b in zip(lp, lp[1:] + lp[:1])]
         xs = [p[0] for sg in segs for p in sg]
         ys = [p[1] for sg in segs for p in sg]
         bb = (min(xs), min(ys), max(xs), max(ys))
         d = self.r["dim"]
-        out = []
+        sep = d.get("thousands_sep", "")
+        tol = self.paper(d["first_offset"]) * 0.9
+        plan, seen = [], set()
         for b in bars:
             if b["kind"] == "main" or len(b.get("dots", [])) < 3:
                 continue
-            run = _longest_run([(x + ox, y + oy) for x, y in b["dots"]])
+            run = _longest_run(list(b["dots"]))
             if len(run) < 3:
                 continue
             (x1, y1), (x2, y2) = run[0], run[-1]
             vertical = abs(x2 - x1) < abs(y2 - y1)
             n = len(run) - 1
             length = abs(y2 - y1) if vertical else abs(x2 - x1)
-            sep = d.get("thousands_sep", "")
+            if abs(((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5 - n * b["spacing"]) < 1.0:
+                length = n * b["spacing"]        # 경사면: 투영 길이 대신 면을 따른 길이(n×s)로 표기
             text = format_rebar_dim(cfg.get("format", "{n}@{s}={L}"), self.bar_text(b["bar"]), b["spacing"], n,
                                     length, b["mark"], sep)
             mid = ((x1 + x2) / 2, (y1 + y2) / 2)
-            # 면이 단면 외곽(경사면 포함: 외곽선에서 첫 치수선 거리 이내)이면 기존 치수 줄 바깥에 둔다
-            tol = self.paper(d["first_offset"]) * 0.9
             if vertical:
                 face, side = _nearest_face(segs, mid, axis="x")
                 edge = abs(face - (bb[0] if side == "left" else bb[2])) < tol
@@ -299,20 +356,60 @@ class Drafter:
                 ob = {"left": bb[0], "right": bb[2], "below": bb[1], "above": bb[3]}[opp]
                 if of is not None and abs(of - ob) < tol:
                     side, face, edge = opp, of, True
+            key = (side, text) if edge else None
+            if key and key in seen:
+                continue                     # 같은 쪽 같은 간격 체인 중복 → 생략
+            if key:
+                seen.add(key)
+            plan.append({"bar": b, "run": run, "vertical": vertical, "n": n, "length": length, "text": text,
+                         "side": side, "face": face, "edge": edge})
+        rows: dict = {}
+        for e in plan:                       # 외곽 쪽마다 구조물에 가까운 줄부터 차례로
+            if e["edge"]:
+                e["row"] = rows.get(e["side"], 0)
+                rows[e["side"]] = e["row"] + 1
+        self._rebar_bb = bb
+        return plan
+
+    def reserve_rebar_rows(self, plan):
+        """철근 간격 체인을 구조물 바로 바깥 줄에 두고, 형상 치수는 그 바깥 줄부터 (사내 도면 배치)."""
+        for e in plan:
+            if e["edge"]:
+                self.row_shift[e["side"]] = max(self.row_shift.get(e["side"], 0), e["row"] + 1)
+
+    def rebar_dims(self, bars, loops, ox=0.0, oy=0.0, plan=None):
+        """계획대로 철근 간격 치수 체인 '면 | n@s=L | 면'을 그린다 (사진·사내 도면 예: 60 | 16@300=4.800 | 60)."""
+        if plan is None:
+            plan = self.rebar_dim_plan(bars, loops)
+        if not plan:
+            return []
+        segs = [((a[0] + ox, a[1] + oy), (b[0] + ox, b[1] + oy))
+                for lp in loops for a, b in zip(lp, lp[1:] + lp[:1])]
+        b0 = self._rebar_bb
+        bb = (b0[0] + ox, b0[1] + oy, b0[2] + ox, b0[3] + oy)
+        d = self.r["dim"]
+        out = []
+        for e in plan:
+            b, side = e["bar"], e["side"]
+            (x1, y1), (x2, y2) = [(x + ox, y + oy) for x, y in (e["run"][0], e["run"][-1])]
             sgn = -1 if side in ("left", "below") else 1
-            if edge and side in self.extent:
-                pos = self.extent[side] + sgn * self.paper(d["row_spacing"])
-            elif edge:
-                pos = (bb[0] if side == "left" else bb[2] if side == "right" else bb[1] if side == "below"
-                       else bb[3]) + sgn * self.paper(d["first_offset"])
+            if e["edge"]:
+                base = {"left": bb[0], "right": bb[2], "below": bb[1], "above": bb[3]}[side]
+                zone = self.side_zone() if side in ("left", "right") else 0.0
+                if e["row"] < self.row_shift.get(side, 0):     # 예약한 안쪽 줄
+                    pos = base + sgn * self.paper(d["first_offset"] + zone + e["row"] * d["row_spacing"])
+                elif side in self.extent:                         # 예약 안 했으면 기존 치수 바깥
+                    pos = self.extent[side] + sgn * self.paper(d["row_spacing"])
+                else:
+                    pos = base + sgn * self.paper(d["first_offset"])
             else:
-                pos = face + sgn * self.paper(d["first_offset"])
-            # 치수 체인: 면 → 첫 철근 | n@s=L | 끝 철근 → 면 (사진 예: 60 | 190 | 10@150=1.500 | 190 | 60)
-            if vertical:
+                pos = e["face"] + (ox if e["vertical"] else oy) + sgn * self.paper(d["first_offset"])
+            text = e["text"]
+            lim = 2 * b["spacing"] + 1      # 끝 치수는 피복·첫 간격 정도만 (멀리 떨어진 면은 생략)
+            if e["vertical"]:
                 p1, p2 = sorted([(x1, y1), (x2, y2)], key=lambda p: p[1])
                 f1 = _face_toward(segs, p1, "y", -1)
                 f2 = _face_toward(segs, p2, "y", 1)
-                lim = 2 * b["spacing"] + 1      # 끝 치수는 피복·첫 간격 정도만 (멀리 떨어진 면은 생략)
                 if f1 is not None and 1 < p1[1] - f1 <= lim:
                     self._dim((p1[0], f1), p1, pos, True, self.dim_text(p1[1] - f1))
                 self._dim(p1, p2, pos, True, text)
@@ -322,15 +419,15 @@ class Drafter:
                 p1, p2 = sorted([(x1, y1), (x2, y2)], key=lambda p: p[0])
                 f1 = _face_toward(segs, p1, "x", -1)
                 f2 = _face_toward(segs, p2, "x", 1)
-                lim = 2 * b["spacing"] + 1
                 if f1 is not None and 1 < p1[0] - f1 <= lim:
                     self._dim((f1, p1[1]), p1, pos, False, self.dim_text(p1[0] - f1))
                 self._dim(p1, p2, pos, False, text)
                 if f2 is not None and 1 < f2 - p2[0] <= lim:
                     self._dim(p2, (f2, p2[1]), pos, False, self.dim_text(f2 - p2[0]))
-            if edge:
+            if e["edge"]:
                 self._track(side, pos)
-            out.append({"mark": b["mark"], "text": text, "n": n, "length": round(length, 1)})
+            out.append({"mark": b["mark"], "text": text, "n": e["n"], "length": round(e["length"], 1),
+                        "side": side})
         return out
 
     def hdims_chain(self, xs, y_ref, row, below=True):
@@ -542,14 +639,14 @@ class Drafter:
                 self.msp.add_line((x, y_line - self.paper(1.2)), (x, y_line + self.paper(1.2)),
                                   dxfattribs={"layer": self.L("REBAR")})
             text = format_rebar_dim(fmt, bt, s, n - 1, span, "/".join(marks), sep)
-            self.hdim(xs[0], xs[1], y_line, row, True)
-            self.hdim(xs[1], xs[2], y_line, row, True, text=text)
-            self.hdim(xs[2], xs[3], y_line, row, True)
+            self.hdim(xs[0], xs[1], y_line, row, True, shift=False)
+            self.hdim(xs[1], xs[2], y_line, row, True, text=text, shift=False)
+            self.hdim(xs[2], xs[3], y_line, row, True, shift=False)
             base = y_line - self.paper(d["first_offset"] + row * d["row_spacing"])
-            lt = self.text(f"({'·'.join(marks)} {bt})", (x0 + length + self.paper(4), base + self.paper(0.5)), nh)
+            lt = self.text(f"({'·'.join(marks)} {bt})", (x0 + length + self.paper(12), base + self.paper(0.5)), nh)
             lt.dxf.color = int(self.r.get("color", {}).get("leader", 1))
             rows.append({"marks": marks, "text": text, "edge": round(e, 1)})
-        self.hdim(x0, x0 + length, y_line, len(groups), True)
+        self.hdim(x0, x0 + length, y_line, len(groups), True, shift=False)
         return rows
 
     def schedule_table(self, bars, x0, y0):
@@ -620,7 +717,8 @@ def _place(dr: Drafter, w: float, h: float):
     """시트 왼쪽 위 영역에 단면 배치 원점."""
     sh = dr.r["sheet"]
     m = dr.paper(sh["margin"])
-    return m + dr.paper(_top_band(dr) + 5), dr.paper(sh["height"]) - m - dr.paper(_top_band(dr)) - h
+    return (m + dr.paper(_top_band(dr) + 5 + dr.side_zone()),
+            dr.paper(sh["height"]) - m - dr.paper(_top_band(dr)) - h)
 
 
 def _top_band(dr: Drafter) -> float:
@@ -681,9 +779,14 @@ def draw_uflume(result: dict, dr: Drafter):
     return bars, (ox, oy)
 
 
+def vwall_embed_shown(g: dict) -> float:
+    """직벽식 옹벽 H-PILE 근입부 표시 길이: 벽판 근입 + 여유, 노출 높이의 절반 이상."""
+    return min(g["De"], max(g["panel_embed"] + 600.0, g["H"] * 0.5))
+
+
 def pile_shown(h: dict, sec_h: float) -> float:
     """도면에 그릴 파일 길이: 긴 파일은 중간을 끊어(파단선) 단면 크기에 맞춘다. 치수 문자는 실제 길이."""
-    return min(h["length"], max(sec_h, 1500.0))
+    return min(h["length"], max(sec_h * 0.6, 900.0))
 
 
 def _helical_lines(h: dict, xs: list[float], y_top: float, shown: float | None = None) -> list:
@@ -728,10 +831,18 @@ def drawing_spec(result: dict) -> dict:
                  ("v", [0, tb, tb + Hi, H], 0, 0, True), ("v", [0, H], 0, 1, True)]
     elif t == "vwall":
         tp, De, H, pd = g["tp"], g["De"], g["H"], g["pile_d"]
-        lines.append(([(tp, 0), (tp + pd, 0), (tp + pd, De + H), (tp, De + H)], "OUTLINE", True))
+        yc = De - vwall_embed_shown(g)        # 근입부는 파단선으로 줄여 그림 (치수 문자는 실제 길이)
+        cut = yc > 1e-6
+        if cut:
+            lines.append(([(tp, yc), (tp, De + H), (tp + pd, De + H), (tp + pd, yc)], "OUTLINE", False))
+            lines.append(([(tp - 60, yc - 20), (tp + pd / 3, yc + 25), (tp + 2 * pd / 3, yc - 25), (tp + pd + 60, yc + 20)],
+                          "HATCH", False))
+        else:
+            lines.append(([(tp, 0), (tp + pd, 0), (tp + pd, De + H), (tp, De + H)], "OUTLINE", True))
         lines.append(([(-600, De), (0, De)], "HATCH", False))
         lines.append(([(tp + pd, De + H), (tp + pd + 600, De + H)], "HATCH", False))
-        dims += [("v", [0, De, De + H], 0, 0, True), ("v", [0, De + H], 0, 1, True),
+        dims += [("v", [yc, De, De + H], 0, 0, True, {0: De} if cut else {}),
+                 ("v", [yc, De + H], 0, 1, True, {0: De + H} if cut else {}),
                  ("h", [0, tp, tp + pd], De + H, 0, False)]
     elif t == "cpole":
         B, D, Ht, pb = g["B"], g["D"], g["H"], g["pole_b"]
@@ -775,7 +886,7 @@ def draw_generic(result: dict, dr: Drafter):
     ymax = max(p[1] for p in pts)
     sh = dr.r["sheet"]
     m = dr.paper(sh["margin"])
-    ox = m + dr.paper(_top_band(dr) + 5) - xmin
+    ox = m + dr.paper(_top_band(dr) + 5 + dr.side_zone()) - xmin
     oy = dr.paper(sh["height"]) - m - dr.paper(_top_band(dr)) - ymax
     P = lambda x, y: (x + ox, y + oy)
     for lp, _ in loops:
@@ -815,6 +926,8 @@ def _extent(g: dict) -> tuple[float, float]:
         h += pile_shown(hel, g["H"])
     if g["type"] == "pcbox":
         h += g.get("Hc", 0)
+    if g["type"] == "vwall":
+        h = g["H"] + vwall_embed_shown(g)
     if g["type"] == "walkway":
         w += 400
         h += g["rail_height"] + 600
@@ -836,16 +949,21 @@ def generate_drawing(result: dict, path: str | Path, profile: Profile | None = N
         # 작도 영역에서 치수 줄 폭(첫 치수선 + 2줄)을 양쪽에서 뺀 크기 안에 단면이 들어가게
         dr0 = profile.rules["dim"]
         band = dr0["first_offset"] + 2 * dr0["row_spacing"]
-        scale = auto_scale(*_extent(g), box=(max(80.0, 210.0 - 2 * band), max(80.0, 195.0 - 2 * band)))
-        # 길이방향 철근 간격 줄(단면 아래)이 시트 폭에 들어가도록
-        if profile.rules.get("rebar", {}).get("length_dims", True):
-            while g["length"] / scale > 165 and scale < STANDARD_SCALES[-1]:
-                scale = next(s for s in STANDARD_SCALES if s > scale)
+        # 길이방향 철근 간격 줄(단면 아래)이 시트 폭(165mm)에 들어가는 최소 축척
+        min_s = g["length"] / 165 if profile.rules.get("rebar", {}).get("length_dims", True) else 1.0
+        zone = float(dr0.get("label_zone", 0) or 0)
+        scale = pick_scale(*_extent(g), box=(max(80.0, 225.0 - 2 * (band + zone)), max(80.0, 195.0 - 2 * band)),
+                           free=bool(profile.rules.get("scale_free", True)),
+                           step=int(profile.rules.get("scale_step", 1) or 1), min_scale=min_s)
     dr = Drafter(profile, scale)
     title = KIND_TITLE[kind]
     project = result["inputs"].get("project", "")
     dr.sheet(title, project)
     dr.fy = float(result["inputs"].get("fy", 400))
+    loops = section_loops(g)
+    # 철근 간격 체인을 구조물 바로 바깥 줄에 예약 → 형상 치수는 그 바깥 (사내 도면 배치)
+    rplan = dr.rebar_dim_plan(bars_for(result), [lp for lp, _ in loops])
+    dr.reserve_rebar_rows(rplan)
     bars, (ox, oy) = DRAWERS.get(kind, draw_generic)(result, dr)
     inp = result["inputs"]
     rb = result["rebar"]
@@ -853,9 +971,8 @@ def generate_drawing(result: dict, path: str | Path, profile: Profile | None = N
     m = dr.paper(sh["margin"])
     W = dr.paper(sh["width"])
     tx = W - m - dr.paper(150)
-    loops = section_loops(g)
     # 철근 간격 치수(단면) → 길이방향 간격 줄 → 제목 → 원형 기호 라벨 (치수를 장애물로 보고 배치)
-    rdims = dr.rebar_dims(bars, [lp for lp, _ in loops], ox, oy)
+    rdims = dr.rebar_dims(bars, [lp for lp, _ in loops], ox, oy, plan=rplan)
     bx0, by0, bx1, by1 = dr.section_bbox()
     y_strip = min(by0, dr.extent.get("below", by0)) - dr.paper(dr.r["dim"]["row_spacing"] * 1.6)
     strip = dr.length_strip(bars, g["length"], bx0, y_strip, tx - dr.paper(30) - bx0)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .learn import ARROW_ALIASES, dim_colors, learn_dxf, resolve_color
+from .learn import ARROW_ALIASES, dim_colors, learn_dxf, resolve_color, clean_dim_text
 from .standards import COLOR_NAMES, RULE_LABELS, Profile, rebar_dim_regex
 
 
@@ -73,7 +73,7 @@ def check_compliance(dxf_path: str | Path, profile: Profile | None = None) -> di
                 f"치수 {len(dims)}개 중 {len(dims)-len(bad)}개 일치")
         # 철근 간격 치수 표기
         rd = R.get("rebar_dim", {})
-        rtexts = [e.dxf.get("text", "") for e in dims if "@" in (e.dxf.get("text", "") or "")]
+        rtexts = [clean_dim_text(e.dxf.get("text", "")) for e in dims if "@" in (e.dxf.get("text", "") or "")]
         if rd.get("enabled", True) and (rtexts or profile.source_of("rebar_dim.format") != "기본표준"):
             rx = rebar_dim_regex(rd.get("format", "{bar}@{s}"))
             bad = [t for t in rtexts if not rx.match(t.strip())]

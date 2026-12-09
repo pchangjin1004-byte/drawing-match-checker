@@ -164,6 +164,14 @@ def parse_instructions(text: str) -> dict:
         if re.search(r"(?:도면\s*크기|용지|시트|축척|스케일).{0,12}(?:맞게|맞춰|자동)|자동\s*(?:축척|스케일)", line):
             set_path(rules, "scale_mode", "auto")
             hit.append(("scale_mode", "auto"))
+        # 임의 축척: "작은 단면은 임의 축척으로 확대", "표준 축척만 사용"
+        if re.search(r"임의\s*(?:축척|스케일)|(?:축척|스케일).{0,10}임의", line):
+            set_path(rules, "scale_free", True)
+            set_path(rules, "scale_mode", "auto")
+            hit += [("scale_free", True), ("scale_mode", "auto")]
+        elif re.search(r"표준\s*(?:축척|스케일)\s*만", line):
+            set_path(rules, "scale_free", False)
+            hit.append(("scale_free", False))
         # 피복 공통 (흙/노출 구분 없음)
         if re.search(r"피복", line) and not any(p.startswith("rebar.") for p, _ in hit):
             m = re.search(r"피복\s*(?:두께)?\s*[:=]?\s*" + _NUM, line)
@@ -343,6 +351,7 @@ def learn_dxf(path: str | Path) -> dict:
     first_offsets = []
     colors: dict[str, Counter] = defaultdict(Counter)
     rebar_fmts = Counter()
+    vchains = []              # 연직 철근 간격 체인 (치수선 x, 중간 y, 축척)
     seps = Counter()          # 천단위 구분 ('.', ',', '' = 구분 없음)
     circles = []              # 원형 기호 라벨 후보 (중심, 반지름, 색)
 
@@ -367,6 +376,10 @@ def learn_dxf(path: str | Path) -> dict:
                 if v is not None:
                     colors[k][v] += 1
             fmt = rebar_dim_format_from_sample(clean_dim_text(e.dxf.get("text", "") or "", 1000))
+            if "@" in (e.dxf.get("text", "") or "") and round(e.dxf.get("angle", 0.0)) % 180 == 90:
+                p1, p2 = e.dxf.get("defpoint2"), e.dxf.get("defpoint3")
+                if p1 is not None and p2 is not None:   # 연직 철근 체인 — 구조물까지 거리는 뒤에서 계산
+                    vchains.append((e.dxf.defpoint.x, (p1.y + p2.y) / 2, scale))
             if fmt:
                 rebar_fmts[fmt] += 1
             try:
@@ -493,6 +506,22 @@ def learn_dxf(path: str | Path) -> dict:
             c = resolve_color(doc, e)
             if c is not None:
                 colors["color.outline"][c] += 1
+    # 좌·우 라벨 자리: 연직 철근 체인 ~ 가장 가까운 콘크리트 연직선 거리 − 첫 치수선 거리
+    if vchains and out_layer in doc.layers:
+        vsegs = []
+        for e in msp.query(f'LINE LWPOLYLINE[layer=="{out_layer}"]'):
+            pts = ([(e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y)] if e.dxftype() == "LINE"
+                   else [(p[0], p[1]) for p in e.get_points()] + ([] if not e.closed else [tuple(e.get_points()[0][:2])]))
+            vsegs += [(a, b) for a, b in zip(pts, pts[1:]) if abs(a[0] - b[0]) < 1e-3 and abs(a[1] - b[1]) > 1]
+        dists = []
+        for x, y, sc in vchains:
+            c = [abs(a[0] - x) / sc for a, b in vsegs if min(a[1], b[1]) <= y <= max(a[1], b[1])]
+            if c and min(c) < 80:
+                dists.append(min(c))
+        fo = (learned.get("dim") or {}).get("first_offset")
+        if dists and fo:
+            z = round(statistics.median(dists) - fo, 1)
+            set_path(learned, "dim.label_zone", max(z, 0.0) if z >= 3 else 0.0)
     # 철근 색 — 철근 레이어 선·블록(점) 실제 색 다수결
     bar_layer = layer_map.get("REBAR", "REBAR")
     if bar_layer in doc.layers:

@@ -33,7 +33,7 @@ def extract_dxf(path: str | Path) -> dict:
         layers[e.dxf.layer] += 1
         if isinstance(e, Dimension):
             if "@" in (e.dxf.get("text", "") or ""):   # 철근 간격 치수는 형상 치수가 아님
-                texts.append(e.dxf.text.strip())
+                texts.append(e.dxf.text.replace("\\X", "").strip())
                 continue
             v = dim_value_from_text(e.dxf.get("text", "") or "")
             if v is not None:              # 문자 재정의(2.000, 줄여 그린 파일 5.000 등)는 표기값이 치수

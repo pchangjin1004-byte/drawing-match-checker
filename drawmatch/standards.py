@@ -18,12 +18,13 @@ DEFAULT_STANDARD: dict[str, Any] = {
         "style_name": "DM-STD",
         "arrow": "DOT",          # 치수선 끝 표시: 점
         "arrow_size": 1.0,       # mm
-        # 아래 값은 사내 도면(도면학습_REV5.dxf, 일반도면_0030/0040 스타일)에서 학습한 출력 mm
+        # 아래 값은 사내 도면(직벽식 옹벽 REV5, 2부벽식 PC 옹벽 REV4 — 일반도면_0030/0040 스타일)에서 학습한 출력 mm
         "text_height": 3.0,      # 치수 문자 높이 mm
         "ext_offset": 10.0,      # 치수보조선 띄움 (외형선에서) mm — 첫 치수선 20mm 중 앞 10mm는 비움
         "ext_extend": 1.0,       # 치수보조선 연장 (치수선 밖) mm
         "row_spacing": 10.0,     # 치수선 여러 줄 간격 mm
         "first_offset": 20.0,    # 외형선(구조물) ~ 첫 치수선 거리 mm
+        "label_zone": 16.0,      # 좌·우 치수는 철근 라벨 자리만큼 더 띄움 mm (사내 도면 REV4·REV5 중앙값)
         "text_gap": 1.25,        # 치수선~문자 간격 mm
         "decimals": 0,
         "thousands_sep": ".",    # 1,000 이상 치수 문자 천단위 구분 ("." → 2.000, "," → 2,000, "" → 2000)
@@ -31,7 +32,7 @@ DEFAULT_STANDARD: dict[str, Any] = {
     "text": {
         "font": "NanumGothic.ttf",
         "style_name": "DM-TEXT",
-        "title_height": 5.0,
+        "title_height": 7.0,
         "note_height": 3.0,
         "label_height": 3.0,
         "width_factor": 0.9,
@@ -57,10 +58,10 @@ DEFAULT_STANDARD: dict[str, Any] = {
         "length_dims": True,     # 단면 아래 길이방향 주철근 간격 치수 줄 (60|190|10@150=1.500|...)
         "bubble_radius": 4.0,    # 기호 원 반지름 (출력 mm)
         "bubble_shelf": "under", # under: 원이 선반 위에 얹힘(선반=원 아래 접선) / center: 선반이 원 중심을 지남
-        "shelf_length": 18.0,    # 선반 길이 (원 포함, 출력 mm) — 규격 문자가 길면 늘어남
+        "shelf_length": 18.8,    # 선반 길이 (원 포함, 출력 mm) — 규격 문자가 길면 늘어남
         "leader_horizontal": True,  # 지시선은 수평(선반 연장)을 우선
         "leader_end": "tick",    # 지시선 끝 표시: tick(45° 사선) / none
-        "tick_size": 1.8,        # 사선 틱 길이 (출력 mm)
+        "tick_size": 2.6,        # 사선 틱 길이 (출력 mm)
     },
     "sheet": {"size": "A3", "width": 420.0, "height": 297.0, "margin": 10.0},
     # 색 (ACI 번호: 1 빨강, 2 노랑, 3 초록, 4 하늘, 5 파랑, 6 자홍, 7 흰/검정, 8 회색)
@@ -78,6 +79,8 @@ DEFAULT_STANDARD: dict[str, Any] = {
     # 철근 간격 치수 — 배력철근 줄을 치수선으로 표기 ({bar} 규격, {s} 간격, {n} 간격 수, {L} 길이, {mark} 기호)
     "rebar_dim": {"enabled": True, "format": "{n}@{s}={L}"},
     "scale_mode": "auto",        # auto: 단면 크기에 맞춰 축척 자동 / fixed: 지시사항 축척 고정
+    "scale_free": True,          # 단면이 작으면 표준 축척(1:20·1:25·1:30…) 대신 임의 축척(1:17, 1:22)으로 확대
+    "scale_step": 1,             # 임의 축척 단위 (1 → 1:22, 5 → 1:25·1:35)
 }
 
 # 각 키의 의미(대시보드/적용률 리포트 표시용)
@@ -107,6 +110,7 @@ RULE_LABELS = {
     "color.dim_text": "치수 문자 색",
     "rebar_dim.enabled": "철근 간격 치수 사용",
     "dim.thousands_sep": "치수 천단위 구분",
+    "dim.label_zone": "좌·우 치수 라벨 자리",
     "rebar.bar_prefix": "철근 규격 머리글자",
     "rebar.label_style": "철근 표기 방식",
     "rebar.leader_avoid": "지시선 치수선 회피",
@@ -124,6 +128,8 @@ RULE_LABELS = {
     "rebar.tick_size": "사선 틱 길이",
     "rebar_dim.format": "철근 간격 치수 표기",
     "scale_mode": "축척 결정 방식",
+    "scale_free": "임의 축척 허용 (작은 단면 확대)",
+    "scale_step": "임의 축척 단위",
 }
 
 COLOR_NAMES = {1: "빨강", 2: "노랑", 3: "초록", 4: "하늘", 5: "파랑", 6: "자홍", 7: "흰/검정", 8: "회색", 9: "연회색"}

@@ -465,3 +465,72 @@ def test_learn_company_drawing_conventions(tmp_path):
     assert circ and all(abs(c.dxf.radius - 4.0 * doc.header["$DIMSCALE"]) < 1e-6 for c in circ)
     assert doc.layers.get("CS-RBAR-MAJR").color == 6
     assert s["compliance"]["rate"] == 100.0 and s["match"]["rate"] == 100.0
+
+
+def test_rebar_chain_once_per_side_and_inside(tmp_path):
+    """같은 간격 체인(앞·뒷면, 상·하면)은 한 줄만, 철근 체인은 구조물 바로 바깥 줄·형상 치수는 그 바깥."""
+    from drawmatch.calc import CALCULATORS
+    from drawmatch.drawing.generate import generate_drawing
+    Inp, fn = CALCULATORS["lwall"]
+    res = generate_drawing(fn(Inp()), tmp_path / "d.dxf")
+    keys = [(r["side"], r["text"]) for r in res["rebar_dims"]]
+    assert len(keys) == len(set(keys)) and len(keys) == 2          # 벽체 1줄 + 저판 1줄
+    doc = ezdxf.readfile(tmp_path / "d.dxf")
+    below = {}
+    for e in doc.modelspace().query("DIMENSION"):
+        if round(e.dxf.get("angle", 0)) % 180 == 0 and e.dxf.defpoint.y < res["origin"][1]:
+            below.setdefault(round(e.dxf.defpoint.y), []).append(e.dxf.get("text", "") or "")
+    rows = sorted(below.items(), reverse=True)                      # 구조물에 가까운 줄부터
+    assert any("@" in t for t in rows[0][1])                        # 첫 줄 = 철근 체인
+    assert all("@" not in t for _, ts in rows[1:3] for t in ts)      # 형상 치수 줄 (그 아래는 길이방향 줄)
+
+
+def test_free_scale_enlarges_small_sections():
+    from drawmatch.drawing.generate import pick_scale
+    assert pick_scale(2200, 2560, (120, 120)) == 22                 # 표준(1:25) 대신 1:22
+    assert pick_scale(2200, 2560, (120, 120), free=False) == 25
+    assert pick_scale(2400, 2400, (120, 120)) == 20                 # 표준이 딱 맞으면 표준
+
+
+def test_parse_free_scale_instruction():
+    r = parse_instructions("단면이 작은건 임의 축척으로 확대")["rules"]
+    assert r["scale_free"] is True and r["scale_mode"] == "auto"
+    assert parse_instructions("표준 축척만 사용")["rules"]["scale_free"] is False
+
+
+def test_learn_label_zone_from_vertical_rebar_chain(tmp_path):
+    from drawmatch.learn import learn_dxf
+    p = _rev5_like_sample(tmp_path / "rev5.dxf")
+    doc = ezdxf.readfile(p)
+    msp = doc.modelspace()
+    # 연직 철근 체인을 구조물에서 36mm(=20+16) 떨어뜨려 둠
+    msp.add_linear_dim(base=(-1080, 0), p1=(0, 50), p2=(0, 350), angle=90, dimstyle="일반도면_0030",
+                       text="1@300=<>", dxfattribs={"layer": "DIM1"}).render()
+    doc.saveas(p)
+    assert learn_dxf(p)["learned"]["dim"]["label_zone"] == pytest.approx(16.0, abs=0.5)
+
+
+def test_rebar_chain_text_is_exact_and_split_when_short(tmp_path):
+    """배력근은 설계 간격으로 배치(n@s=L에서 L=n×s, 끝 간격 ≤ s), 짧은 구간 철근 치수는 두 줄(\\X) 표기."""
+    import re
+    import ezdxf
+    from drawmatch.calc import CALCULATORS
+    from drawmatch.compliance import check_compliance
+    from drawmatch.drawing.generate import generate_drawing
+    from drawmatch.drawing.rebar import _dots_along
+    dots = _dots_along([(0, 0), (1552, 0)], 250, 0)
+    gaps = [b[0] - a[0] for a, b in zip([(0, 0)] + dots, dots + [(1552, 0)])]
+    assert max(gaps) <= 250 + 1e-6 and all(abs(g - 250) < 1e-6 for g in gaps[1:-1])
+    for k in ("lwall", "platform"):
+        Inp, fn = CALCULATORS[k]
+        res = generate_drawing(fn(Inp()), tmp_path / f"{k}.dxf")
+        for r in res["rebar_dims"]:
+            m = re.match(r"(\d+)@(\d+)(?:\\X)?=([\d.]+)", r["text"])
+            assert m and int(m[1]) * int(m[2]) == int(m[3].replace(".", "")), r["text"]
+    from drawmatch.drawing.generate import Drafter
+    dr = Drafter(scale=25)
+    dr.hdim(0, 300, 0, 0, text="2@150=300")          # 짧은 구간 → 두 줄
+    dr.hdim(300, 2300, 0, 0, text="8@250=2.000")     # 넉넉한 구간 → 한 줄
+    texts = [e.dxf.text for e in dr.msp.query("DIMENSION")]
+    assert texts == ["2@150\\X=300", "8@250=2.000"]
+    assert check_compliance(tmp_path / "platform.dxf")["rate"] == 100.0
