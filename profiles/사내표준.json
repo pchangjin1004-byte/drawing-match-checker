@@ -1,0 +1,65 @@
+{
+  "learned": {
+    "scale": 30.0,
+    "dim": {
+      "text_height": 3.0,
+      "ext_offset": 10.0,
+      "ext_extend": 1.0,
+      "arrow_size": 1.0,
+      "text_gap": 1.25,
+      "decimals": 0,
+      "arrow": "DOT",
+      "row_spacing": 10.0,
+      "first_offset": 20.0,
+      "thousands_sep": ".",
+      "label_zone": 16.25
+    },
+    "rebar": {
+      "label_style": "bubble",
+      "bubble_radius": 4.1,
+      "bubble_shelf": "under",
+      "leader_horizontal": 1,
+      "leader_end": "tick",
+      "tick_size": 2.615,
+      "shelf_length": 18.795,
+      "bar_prefix": "H"
+    },
+    "color": {
+      "leader": 1,
+      "bubble": 1,
+      "mark_text": 2,
+      "bar_text": 2,
+      "dim_line": 1,
+      "dim_ext": 1,
+      "dim_text": 7,
+      "outline": 4,
+      "rebar": 6
+    },
+    "text": {
+      "note_height": 3.0,
+      "title_height": 7.0
+    },
+    "rebar_dim": {
+      "format": "{n}@{s}={L}",
+      "enabled": 1
+    },
+    "layer_map": {
+      "OUTLINE": "CS-CONC-MAJR",
+      "REBAR": "CS-RBAR-MAJR",
+      "DIM": "DIM1",
+      "TEXT": "CS-TEXT",
+      "HATCH": "옆글해치",
+      "BORDER": "_도곽",
+      "LEADER": "CS-LEAL"
+    }
+  },
+  "instructions": {},
+  "meta": {
+    "sources": [
+      "도면학습_REV5.dxf (직벽식 옹벽)",
+      "옹벽학습_REV4.dxf (2부벽식 PC 옹벽)"
+    ],
+    "instructions_text": "",
+    "n_samples": 2
+  }
+}

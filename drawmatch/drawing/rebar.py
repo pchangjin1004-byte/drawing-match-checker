@@ -28,12 +28,15 @@ def _dots_along(pts, spacing, side_offset, skip_ends=True):
             continue
         ux, uy = (x2 - x1) / L, (y2 - y1) / L
         nx, ny = -uy * side_offset, ux * side_offset
-        n = max(int(L // spacing), 1)
-        step = L / n
-        for i in range(n + 1):
-            if skip_ends and (i == 0 or i == n):
-                continue
-            out.append((x1 + ux * step * i + nx, y1 + uy * step * i + ny))
+        # 설계 간격 그대로 배치하고 남는 길이는 양 끝 간격에 나눈다 (끝 간격 ≤ 설계 간격, 치수 n@s=L이 정확히 맞음)
+        n = max(math.ceil(L / spacing - 1e-6), 1)
+        if n >= 2:
+            ts = [(L - (n - 2) * spacing) / 2 + spacing * k for k in range(n - 1)]
+            ts = ([0.0] + ts + [L]) if not skip_ends else ts
+        else:
+            ts = [] if skip_ends else [0.0, L]
+        for t in ts:
+            out.append((x1 + ux * t + nx, y1 + uy * t + ny))
     return out
 
 
@@ -186,7 +189,7 @@ def _mk_main(bars, Lseg, mark, spec, pts, desc, closed_lap=False):
                  "label": True})
 
 
-def _mk_dots(bars, Lseg, mark, spec, dots, desc, label=False):
+def _mk_dots(bars, Lseg, mark, spec, dots, desc, label=True):
     bars.append({"mark": mark, "bar": spec["bar"], "kind": "dist", "desc": desc, "dots": dots, "points": [],
                  "length": Lseg - 2 * END_COVER, "count": len(dots), "spacing": spec["spacing"],
                  "db": bar_dia(spec["bar"]), "label": label})

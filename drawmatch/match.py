@@ -12,6 +12,16 @@ TOL = 0.5  # mm
 
 
 # ---------------------------------------------------------------- 추출
+def dim_value_from_text(t: str) -> float | None:
+    """치수 재정의 문자 → 값. '2.000'·'2,000'(천단위) → 2000, '350' → 350, '<>'·문자 섞임 → None."""
+    t = t.strip()
+    if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", t):
+        return float(re.sub(r"[.,]", "", t))
+    if re.fullmatch(r"\d+(?:\.\d+)?", t):
+        return float(t)
+    return None
+
+
 def extract_dxf(path: str | Path) -> dict:
     import ezdxf
     from ezdxf.entities import Dimension
@@ -22,6 +32,13 @@ def extract_dxf(path: str | Path) -> dict:
     for e in msp:
         layers[e.dxf.layer] += 1
         if isinstance(e, Dimension):
+            if "@" in (e.dxf.get("text", "") or ""):   # 철근 간격 치수는 형상 치수가 아님
+                texts.append(e.dxf.text.replace("\\X", "").strip())
+                continue
+            v = dim_value_from_text(e.dxf.get("text", "") or "")
+            if v is not None:              # 문자 재정의(2.000, 줄여 그린 파일 5.000 등)는 표기값이 치수
+                dims.append(v)
+                continue
             try:
                 dims.append(round(e.get_measurement(), 2))
             except Exception:
@@ -102,8 +119,14 @@ def check_drawing_vs_calc(drawing: str | Path, result: dict, quantities: dict | 
     for key, spec in rb.items():
         if isinstance(spec, dict) and "bar" in spec and key != "dist":
             label = f"{spec['bar']}@{spec['spacing']:.0f}"
+            # 표기 방식: '기호 D19@200' 한 줄 또는 원형 기호 + 규격(H19) 라벨과 간격 치수(…@200=…)
+            num = re.sub(r"^[A-Z]+", "", spec["bar"])
+            sp = f"@{spec['spacing']:.0f}"
+            ok = label in all_text or (
+                any(re.fullmatch(rf"[DH]{num}", t.strip()) for t in ex["texts"])
+                and any(re.search(rf"{re.escape(sp)}(?!\d)", t) for t in ex["texts"]))
             items.append({"group": "철근", "name": f"{key} 배근", "expected": label,
-                          "actual": label if label in all_text else None, "ok": label in all_text})
+                          "actual": label if ok else None, "ok": ok})
     # 철근상세표 ↔ 내역 수량
     if quantities:
         for b in quantities["bars"]:

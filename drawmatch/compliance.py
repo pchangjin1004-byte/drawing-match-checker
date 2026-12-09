@@ -4,8 +4,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .learn import ARROW_ALIASES, learn_dxf
-from .standards import RULE_LABELS, Profile
+from .learn import ARROW_ALIASES, dim_colors, learn_dxf, resolve_color, clean_dim_text
+from .standards import COLOR_NAMES, RULE_LABELS, Profile, rebar_dim_regex
 
 
 def _close(a, b, tol=0.05):
@@ -63,6 +63,23 @@ def check_compliance(dxf_path: str | Path, profile: Profile | None = None) -> di
             f"치수 {len(dims)}개 중 {len(dims)-len(bad)}개 일치")
         on_layer = sum(1 for e in dims if e.dxf.layer == Lname("DIM"))
         add("layers.DIM", "치수 레이어", Lname("DIM"), f"{on_layer}/{len(dims)}", on_layer == len(dims))
+        # 치수선·치수보조선·치수 문자 색
+        cname = lambda c: f"{c} ({COLOR_NAMES.get(c, '')})" if c is not None else "-"
+        dc = [dim_colors(doc, e) for e in dims]
+        for key in ("color.dim_line", "color.dim_ext", "color.dim_text"):
+            exp = int(R["color"][key.split(".")[1]])
+            bad = [c[key] for c in dc if c[key] != exp]
+            add(key, RULE_LABELS[key], cname(exp), cname(bad[0] if bad else exp), not bad,
+                f"치수 {len(dims)}개 중 {len(dims)-len(bad)}개 일치")
+        # 철근 간격 치수 표기
+        rd = R.get("rebar_dim", {})
+        rtexts = [clean_dim_text(e.dxf.get("text", "")) for e in dims if "@" in (e.dxf.get("text", "") or "")]
+        if rd.get("enabled", True) and (rtexts or profile.source_of("rebar_dim.format") != "기본표준"):
+            rx = rebar_dim_regex(rd.get("format", "{bar}@{s}"))
+            bad = [t for t in rtexts if not rx.match(t.strip())]
+            add("rebar_dim.format", RULE_LABELS["rebar_dim.format"], rd.get("format"),
+                (bad[0] if bad else rtexts[0]) if rtexts else "철근 간격 치수 없음", bool(rtexts) and not bad,
+                f"철근 간격 치수 {len(rtexts)}개 중 {len(rtexts)-len(bad)}개 일치")
         lr = learn_dxf(dxf_path)["learned"].get("dim", {})
         if "row_spacing" in lr:
             add("dim.row_spacing", RULE_LABELS["dim.row_spacing"], d["row_spacing"], lr["row_spacing"],
@@ -88,6 +105,16 @@ def check_compliance(dxf_path: str | Path, profile: Profile | None = None) -> di
         name = Lname(logical)
         n = len(msp.query(f'*[layer=="{name}"]'))
         add(f"layers.{logical}.exists", f"레이어 {logical}→{name}", "사용", n, n > 0)
+
+    # 구조물(외형선) 색
+    out_ents = list(msp.query(f'LWPOLYLINE LINE POLYLINE ARC[layer=="{Lname("OUTLINE")}"]'))
+    if out_ents:
+        exp = int(R["color"]["outline"])
+        cols = [resolve_color(doc, e) for e in out_ents]
+        bad = [c for c in cols if c != exp]
+        add("color.outline", RULE_LABELS["color.outline"], f"{exp} ({COLOR_NAMES.get(exp, '')})",
+            f"{(bad[0] if bad else exp)} ({COLOR_NAMES.get(bad[0] if bad else exp, '')})", not bad,
+            f"외형선 {len(cols)}개 중 {len(cols)-len(bad)}개 일치")
 
     # 주기의 피복 표기가 규칙과 일치하는지
     note = " ".join(e.dxf.text for e in msp.query("TEXT") if "피복" in e.dxf.text)
