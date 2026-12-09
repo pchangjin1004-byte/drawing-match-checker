@@ -115,6 +115,8 @@ textarea{font:13px/1.45 ui-monospace,Menlo,monospace;min-height:220px}
         <input id="cam" type="file" accept="image/*" capture="environment">
         <input id="pick" type="file" accept="image/*">
       </div>
+      <div class="acts" style="grid-template-columns:1fr 1fr"><label class="btn" for="specFile2">도면 파일 넣기 (DXF/JSON)</label><button class="btn" id="goSpec">도면 수정 · 설정</button></div>
+      <input id="specFile2" type="file" accept=".dxf,.json,application/json,application/dxf,image/vnd.dxf,*/*">
       <div class="samples">샘플 사진:<button class="chip" data-s="good">정상품</button><button class="chip" data-s="ng_dimension">치수 불량</button><button class="chip" data-s="ng_missing_hole">구멍 누락</button></div>
     </div>
     <div>
@@ -874,11 +876,13 @@ function dxfToSpec(text, name) {
     outline: outline.map(p => [r4(p[0] - ox), r4(p[1] - oy)]), holes, dimensions: dims,
     scoring: { pass_threshold: 90, dimension_weight: 0.6, profile_tolerance: 0.5 } };
 }
-$('specFile').addEventListener('change', async e => { const f = e.target.files[0]; if (!f) return; e.target.value = '';
+const onSpecFile = async e => { const f = e.target.files[0]; if (!f) return; e.target.value = '';
   const txt = await f.text();
   try { $('spec').value = /\.dxf$/i.test(f.name) || /\n\s*SECTION\s*\n/.test(txt.slice(0, 2000)) ? JSON.stringify(dxfToSpec(txt, f.name), null, 2) : txt;
     $('apply').click(); if (!$('specErr').textContent) $('specErr').textContent = ''; }
-  catch (err) { $('specErr').textContent = '도면 파일 오류: ' + err.message; } });
+  catch (err) { $('specErr').textContent = '도면 파일 오류: ' + err.message; $('settings').open = true; $('settings').scrollIntoView({ behavior: 'smooth' }); } };
+$('specFile').addEventListener('change', onSpecFile); $('specFile2').addEventListener('change', onSpecFile);
+$('goSpec').addEventListener('click', () => { $('settings').open = true; $('settings').scrollIntoView({ behavior: 'smooth', block: 'start' }); });
 $('copy').addEventListener('click', async () => { const t = csv(); if (!t) return;
   try { await navigator.clipboard.writeText(t); $('copyMsg').textContent = '복사했습니다. 엑셀에 붙여넣으세요.'; } catch (e) { $('copyMsg').textContent = '이 화면에서는 복사가 막혀 있습니다.'; } });
 const OPT_IDS = ['oMat', 'oMk', 'oPx', 'oThr'];
