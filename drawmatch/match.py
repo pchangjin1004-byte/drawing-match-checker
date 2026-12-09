@@ -22,6 +22,9 @@ def extract_dxf(path: str | Path) -> dict:
     for e in msp:
         layers[e.dxf.layer] += 1
         if isinstance(e, Dimension):
+            if "@" in (e.dxf.get("text", "") or ""):   # 철근 간격 치수는 형상 치수가 아님
+                texts.append(e.dxf.text.strip())
+                continue
             try:
                 dims.append(round(e.get_measurement(), 2))
             except Exception:

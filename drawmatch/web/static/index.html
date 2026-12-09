@@ -186,7 +186,7 @@ tr.chk td{background:#fffbea}
 <!-- ============================== 도면학습 -->
 <section class="page" id="page-learn">
   <h1>도면학습 · 프로젝트 지시사항</h1>
-  <div class="sub">샘플 도면에서 치수 스타일·치수선 간격·문자 높이·레이어·주기를 학습하고, 지시사항을 규칙으로 바꿉니다. 우선순위는 <b>지시사항 &gt; 학습 &gt; 기본표준</b>입니다.</div>
+  <div class="sub">샘플 도면에서 치수 스타일·치수선 간격·문자 높이·레이어·색(치수선·보조선·구조물)·철근 간격 치수 표기(D19@200 등)·주기를 학습하고, 지시사항을 규칙으로 바꿉니다. 우선순위는 <b>지시사항 &gt; 학습 &gt; 기본표준</b>입니다.</div>
   <div class="grid g2">
     <div class="card">
       <h2>샘플 도면 업로드</h2>
@@ -202,7 +202,10 @@ tr.chk td{background:#fffbea}
 끝표시는 점
 축척 1:30
 피복 흙 80, 노출 50
-치수 레이어 = D-DIM"></textarea>
+치수 레이어 = D-DIM
+치수선 치수보조선은 빨강, 구조물 파랑
+치수선에 D19@200 표기 (또는 10@200=2000)
+도면 크기에 맞게 자동 조정"></textarea>
       <div id="parsePreview" class="small" style="margin:8px 0"></div>
       <div class="row"><button class="btn" id="learnBtn">학습 · 적용</button><button class="btn sec" id="resetProf">프로파일 초기화</button></div>
     </div>

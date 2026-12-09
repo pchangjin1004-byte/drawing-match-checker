@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import re
 import json
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,16 @@ DEFAULT_STANDARD: dict[str, Any] = {
         "dot_radius": 0.6,       # 배력철근 점 반지름 (출력 mm)
     },
     "sheet": {"size": "A3", "width": 420.0, "height": 297.0, "margin": 10.0},
+    # 색 (ACI 번호: 1 빨강, 2 노랑, 3 초록, 4 하늘, 5 파랑, 6 자홍, 7 흰/검정, 8 회색)
+    "color": {
+        "outline": 5,            # 구조물(외형선) 파랑
+        "dim_line": 1,           # 치수선 빨강
+        "dim_ext": 1,            # 치수보조선 빨강
+        "dim_text": 7,           # 치수 문자
+    },
+    # 철근 간격 치수 — 배력철근 줄을 치수선으로 표기 ({bar} 규격, {s} 간격, {n} 간격 수, {L} 길이, {mark} 기호)
+    "rebar_dim": {"enabled": True, "format": "{bar}@{s}"},
+    "scale_mode": "auto",        # auto: 단면 크기에 맞춰 축척 자동 / fixed: 지시사항 축척 고정
 }
 
 # 각 키의 의미(대시보드/적용률 리포트 표시용)
@@ -72,7 +83,16 @@ RULE_LABELS = {
     "text.title_height": "제목 문자 높이",
     "rebar.cover_soil": "피복(흙 접함)",
     "rebar.cover_exposed": "피복(노출)",
+    "color.outline": "구조물(외형선) 색",
+    "color.dim_line": "치수선 색",
+    "color.dim_ext": "치수보조선 색",
+    "color.dim_text": "치수 문자 색",
+    "rebar_dim.enabled": "철근 간격 치수 사용",
+    "rebar_dim.format": "철근 간격 치수 표기",
+    "scale_mode": "축척 결정 방식",
 }
+
+COLOR_NAMES = {1: "빨강", 2: "노랑", 3: "초록", 4: "하늘", 5: "파랑", 6: "자홍", 7: "흰/검정", 8: "회색", 9: "연회색"}
 
 
 def deep_merge(base: dict, override: dict) -> dict:
@@ -140,3 +160,39 @@ class Profile:
         if not p.exists():
             return cls()
         return cls.from_dict(json.loads(p.read_text("utf-8")))
+
+
+# ---------------------------------------------------------------- 철근 간격 치수 표기
+# 샘플 표기 → 서식. 위에서부터 먼저 맞는 것 (구체적인 것을 위에)
+REBAR_DIM_SAMPLES = [
+    (r"^D\d+\s*@\s*\d+\s*\(\s*\d+\s*@\s*\d+\s*=\s*[\d,]+\s*\)$", "{bar}@{s} ({n}@{s}={L})"),
+    (r"^\d+\s*@\s*\d+\s*=\s*[\d,]+\s*\(\s*D\d+\s*\)$", "{n}@{s}={L} ({bar})"),
+    (r"^D\d+\s*-\s*\d+\s*@\s*\d+$", "{bar}-{n}@{s}"),
+    (r"^D\d+\s*@\s*\d+$", "{bar}@{s}"),
+    (r"^\d+\s*@\s*\d+\s*=\s*[\d,]+$", "{n}@{s}={L}"),
+    (r"^\d+\s*@\s*\d+$", "{n}@{s}"),
+    (r"^(?:CTC|C\.T\.C)\s*\d+$", "CTC {s}"),
+]
+
+
+def rebar_dim_format_from_sample(text: str) -> str | None:
+    """도면/지시사항의 표기 예('D19@200', '10@200=2000' 등) → 서식 문자열."""
+    t = re.sub(r"\s+", " ", (text or "").strip()).upper().replace("Ｄ", "D")
+    for rx, fmt in REBAR_DIM_SAMPLES:
+        if re.match(rx, t, re.I):
+            return fmt
+    return None
+
+
+def format_rebar_dim(fmt: str, bar: str, s: float, n: int, L: float, mark: str = "") -> str:
+    vals = {"bar": bar, "s": f"{s:.0f}", "n": str(n), "L": f"{L:.0f}", "mark": mark}
+    return re.sub(r"\{(\w+)\}", lambda m: vals.get(m.group(1), m.group(0)), fmt)
+
+
+def rebar_dim_regex(fmt: str) -> re.Pattern:
+    """서식 → 도면 문자 검사용 정규식."""
+    parts = {"bar": r"D\d+", "s": r"\d+", "n": r"\d+", "L": r"[\d,]+", "mark": r"\w+"}
+    rx = re.escape(fmt)
+    for k, v in parts.items():
+        rx = rx.replace(re.escape("{" + k + "}"), v)
+    return re.compile("^" + rx.replace(r"\ ", r"\s*") + "$", re.I)

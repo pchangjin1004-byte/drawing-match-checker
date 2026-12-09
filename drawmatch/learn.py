@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from .standards import Profile, set_path
+from .standards import Profile, rebar_dim_format_from_sample, set_path
 
 LAYER_KEYWORDS = {
     "OUTLINE": ["OUTLINE", "OUT", "외곽", "외형", "CONC", "CON"],
@@ -33,6 +33,53 @@ ARROW_ALIASES = {
 
 # ======================================================================= 지시사항
 _NUM = r"([0-9]+(?:\.[0-9]+)?)"
+
+# 색 이름 → ACI 번호
+COLOR_WORDS = [
+    (r"빨강|빨간|붉은|적색|레드|red", 1), (r"노랑|노란|황색|yellow", 2), (r"초록|녹색|그린|green", 3),
+    (r"하늘|청록|cyan", 4), (r"파랑|파란|청색|블루|blue", 5), (r"자홍|보라|magenta", 6),
+    (r"흰|백색|검정|검은|흑색|white|black", 7), (r"회색|gray|grey", 8),
+]
+_COLOR_RX = re.compile("|".join(f"(?:{rx})" for rx, _ in COLOR_WORDS) + r"|(?:색|color)\s*(?:번호)?\s*[:=]?\s*(\d{1,3})",
+                       re.I)
+# 색을 받는 대상 (위에서부터; '치수'만 있으면 치수선·보조선 둘 다)
+COLOR_TARGETS = [
+    (r"치수\s*보조선|보조선", ["color.dim_ext"]),
+    (r"치수\s*(?:문자|글자|텍스트|숫자)", ["color.dim_text"]),
+    (r"치수선", ["color.dim_line"]),
+    (r"구조물|외형선|외곽선|외형|외곽|콘크리트\s*선|단면\s*선", ["color.outline"]),
+    (r"치수(?!\s*(?:보조|선|문자|글자|텍스트|숫자))", ["color.dim_line", "color.dim_ext"]),
+]
+
+
+def color_code(word: str) -> int | None:
+    m = re.fullmatch(r"(?:색|color)\s*(?:번호)?\s*[:=]?\s*(\d{1,3})", word.strip(), re.I)
+    if m:
+        return int(m.group(1))
+    for rx, code in COLOR_WORDS:
+        if re.search(rx, word, re.I):
+            return code
+    return None
+
+
+def parse_colors(line: str) -> list[tuple[str, int]]:
+    """'치수선 치수보조선은 붉은색 구조물 파랑색' → 색 앞에 나온 대상들에 그 색을 준다."""
+    out, start = [], 0
+    for m in _COLOR_RX.finditer(line):
+        seg = line[start:m.start()]
+        code = color_code(m.group(0))
+        taken = []
+        for rx, keys in COLOR_TARGETS:
+            for mm in re.finditer(rx, seg):
+                if any(a <= mm.start() < b for a, b in taken):
+                    continue
+                taken.append((mm.start(), mm.end()))
+                out += [(k, code) for k in keys]
+        start = m.end()
+    seen = {}
+    for k, v in out:
+        seen[k] = v
+    return list(seen.items())
 INSTRUCTION_RULES: list[tuple[str, str, Any]] = [
     (r"(?:축척|스케일|scale|S\s*=)\s*:?\s*1\s*[:/]\s*([0-9]+)", "scale", float),
     (r"치수\s*(?:문자|글자|텍스트)\s*(?:높이|크기)?\s*[:=]?\s*" + _NUM, "dim.text_height", float),
@@ -67,13 +114,33 @@ def parse_instructions(text: str) -> dict:
                 set_path(rules, path, val)
                 hit.append((path, val))
         # 끝 표시 종류
-        m = re.search(r"(?:끝\s*표시|화살표|치수선\s*끝)\s*[:=]?\s*(?:은|는)?\s*(점|dot|화살표|arrow|사선|oblique|틱|archtick)",
+        m = re.search(r"(?:끝\s*표시|화살표|치수선\s*(?:양\s*)?끝|양\s*끝)\s*[:=]?\s*(?:은|는)?\s*(점|dot|화살표|arrow|사선|oblique|틱|archtick)",
                       line, re.IGNORECASE)
         if m:
             key = m.group(1).upper()
             val = ARROW_ALIASES.get(key, ARROW_ALIASES.get(m.group(1), "DOT"))
             set_path(rules, "dim.arrow", val)
             hit.append(("dim.arrow", val))
+        # 색: "치수선 빨강", "구조물 파랑색"
+        for key, code in parse_colors(line):
+            set_path(rules, key, code)
+            hit.append((key, code))
+        # 철근 간격 치수 표기: "치수선에 D19@200", "철근 간격 표기 10@200=2000"
+        m = re.search(r"(D\d+\s*@\s*\d+(?:\s*\(\s*\d+\s*@\s*\d+\s*=\s*[\d,]+\s*\))?|\d+\s*@\s*\d+\s*=\s*[\d,]+"
+                      r"(?:\s*\(\s*D\d+\s*\))?|(?:CTC|C\.T\.C)\s*\d+)", line, re.I)
+        if m and re.search(r"치수|표기|간격|배근", line):
+            fmt = rebar_dim_format_from_sample(m.group(1))
+            if fmt:
+                set_path(rules, "rebar_dim.format", fmt)
+                set_path(rules, "rebar_dim.enabled", True)
+                hit += [("rebar_dim.format", fmt)]
+        if re.search(r"철근\s*(?:간격)?\s*치수\s*(?:없음|사용\s*안|미사용|빼)", line):
+            set_path(rules, "rebar_dim.enabled", False)
+            hit.append(("rebar_dim.enabled", False))
+        # 축척 자동: "도면 크기에 맞게 자동 조정", "축척 자동"
+        if re.search(r"(?:도면\s*크기|용지|시트|축척|스케일).{0,12}(?:맞게|맞춰|자동)|자동\s*(?:축척|스케일)", line):
+            set_path(rules, "scale_mode", "auto")
+            hit.append(("scale_mode", "auto"))
         # 피복 공통 (흙/노출 구분 없음)
         if re.search(r"피복", line) and not any(p.startswith("rebar.") for p, _ in hit):
             m = re.search(r"피복\s*(?:두께)?\s*[:=]?\s*" + _NUM, line)
@@ -111,6 +178,26 @@ def _cluster_rows(values: list[float], tol: float) -> list[float]:
     return [sum(r) / len(r) for r in rows]
 
 
+def resolve_color(doc, entity, value=None) -> int | None:
+    """색 값(0=BYBLOCK, 256=BYLAYER)을 실제 ACI 번호로. value가 없으면 엔티티 색."""
+    v = entity.dxf.get("color", 256) if value is None else value
+    if v in (None, 0, 256):
+        v = entity.dxf.get("color", 256)
+        if v in (0, 256):
+            try:
+                v = abs(doc.layers.get(entity.dxf.layer).dxf.color)
+            except Exception:
+                return None
+    return int(v)
+
+
+def dim_colors(doc, e) -> dict:
+    ov = e.override()
+    return {"color.dim_line": resolve_color(doc, e, ov.get("dimclrd", 0)),
+            "color.dim_ext": resolve_color(doc, e, ov.get("dimclre", 0)),
+            "color.dim_text": resolve_color(doc, e, ov.get("dimclrt", 0))}
+
+
 def learn_dxf(path: str | Path) -> dict:
     import ezdxf
     from ezdxf.entities import Dimension
@@ -126,6 +213,8 @@ def learn_dxf(path: str | Path) -> dict:
     h_lines: dict[tuple, list] = defaultdict(list)
     v_lines: dict[tuple, list] = defaultdict(list)
     first_offsets = []
+    colors: dict[str, Counter] = defaultdict(Counter)
+    rebar_fmts = Counter()
 
     for e in msp:
         t = e.dxftype()
@@ -142,6 +231,12 @@ def learn_dxf(path: str | Path) -> dict:
             obs["dim.decimals"].append(ov.get("dimdec", None))
             blk = (ov.get("dimblk", "") or ov.get("dimblk1", "") or "").upper().lstrip("_")
             arrows[ARROW_ALIASES.get(blk, blk or "CLOSED_FILLED")] += 1
+            for k, v in dim_colors(doc, e).items():
+                if v is not None:
+                    colors[k][v] += 1
+            fmt = rebar_dim_format_from_sample(e.dxf.get("text", "") or "")
+            if fmt:
+                rebar_fmts[fmt] += 1
             try:
                 dim_values.append(round(e.get_measurement(), 3))
             except Exception:
@@ -225,6 +320,24 @@ def learn_dxf(path: str | Path) -> dict:
     txt_layers = layer_use["TEXT"] + layer_use["MTEXT"]
     if "TEXT" not in layer_map and txt_layers:
         layer_map["TEXT"] = txt_layers.most_common(1)[0][0]
+    # 구조물(외형선) 색 — 외곽 레이어 선의 실제 색 다수결
+    out_layer = layer_map.get("OUTLINE", "OUTLINE")
+    if out_layer in doc.layers:
+        for e in msp.query(f'LWPOLYLINE LINE POLYLINE ARC[layer=="{out_layer}"]'):
+            c = resolve_color(doc, e)
+            if c is not None:
+                colors["color.outline"][c] += 1
+    for k, cnt in colors.items():
+        set_path(learned, k, cnt.most_common(1)[0][0])
+    # 철근 간격 치수 표기 — 치수 문자 우선, 없으면 일반 문자
+    if not rebar_fmts:
+        for tx in texts:
+            fmt = rebar_dim_format_from_sample(tx["text"] or "")
+            if fmt:
+                rebar_fmts[fmt] += 1
+    if rebar_fmts:
+        set_path(learned, "rebar_dim.format", rebar_fmts.most_common(1)[0][0])
+        set_path(learned, "rebar_dim.enabled", True)
     layer_map = {k: v for k, v in layer_map.items() if v != k}
     if layer_map:
         learned["layer_map"] = layer_map

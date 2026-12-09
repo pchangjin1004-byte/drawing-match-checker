@@ -238,3 +238,77 @@ def test_import_ocr_image(tmp_path):
     p = {k: v["value"] for k, v in r["params"].items()}
     assert p.get("H") == 4.0 and p.get("B") == 3.2 and p.get("qa") == 250
     assert r["results"]["fs_ot"]["value"] == 2.85
+
+
+# ======================================================================= 색·철근 간격 치수
+def _styled_sample(path, dim_color=3, outline_color=4, rebar_text="10@200=2000"):
+    """다른 회사 양식 샘플: 치수 색·구조물 색·철근 간격 치수 표기가 기본과 다름."""
+    doc = ezdxf.new("R2010", setup=True)
+    doc.layers.add("CONC", color=outline_color)
+    doc.layers.add("DIM", color=dim_color)
+    msp = doc.modelspace()
+    msp.add_lwpolyline([(0, 0), (3000, 0), (3000, 400), (0, 400)], close=True, dxfattribs={"layer": "CONC"})
+    ds = doc.dimstyles.new("S1")
+    ds.dxf.dimscale, ds.dxf.dimclrd, ds.dxf.dimclre, ds.dxf.dimclrt = 30, dim_color, dim_color, dim_color
+    ds.set_arrows(blk="DOT")
+    for i, (a, b) in enumerate([(0, 3000), (0, 1500)]):
+        msp.add_linear_dim(base=(0, -300 - 210 * i), p1=(a, 0), p2=(b, 0), dimstyle="S1",
+                           dxfattribs={"layer": "DIM"}).render()
+    msp.add_linear_dim(base=(0, 700), p1=(500, 400), p2=(2500, 400), dimstyle="S1", text=rebar_text,
+                       dxfattribs={"layer": "DIM"}).render()
+    doc.saveas(path)
+    return path
+
+
+def test_default_colors_and_rebar_dims(tmp_path):
+    s = run_project("lwall", {}, tmp_path, total_length_m=10, preview=False)
+    doc = ezdxf.readfile(tmp_path / s["files"]["dxf"])
+    ds = doc.dimstyles.get("DM-STD")
+    assert (ds.dxf.dimclrd, ds.dxf.dimclre) == (1, 1)                      # 치수선·보조선 빨강
+    assert doc.layers.get("OUTLINE").color == 5                            # 구조물 파랑
+    rebar = [e.dxf.text for e in doc.modelspace().query("DIMENSION") if "@" in e.dxf.text]
+    assert rebar and all(t == "D13@250" for t in rebar)                    # 배력철근 D13@250
+    assert s["compliance"]["rate"] == 100.0 and s["match"]["rate"] == 100.0
+
+
+def test_learn_colors_and_rebar_format_from_sample(tmp_path):
+    prof, _ = build_profile([_styled_sample(tmp_path / "sample.dxf")])
+    assert prof.rules["color"]["dim_line"] == 3 and prof.rules["color"]["outline"] == 4
+    assert prof.rules["rebar_dim"]["format"] == "{n}@{s}={L}"
+    s = run_project("uflume", {}, tmp_path / "o", profile=prof, total_length_m=10, preview=False)
+    doc = ezdxf.readfile(tmp_path / "o" / s["files"]["dxf"])
+    texts = [e.dxf.text for e in doc.modelspace().query("DIMENSION") if "@" in e.dxf.text]
+    assert texts and all(__import__("re").match(r"^\d+@\d+=\d+$", t) for t in texts)
+    assert doc.dimstyles.get("DM-STD").dxf.dimclrd == 3
+    assert s["compliance"]["rate"] == 100.0
+
+
+def test_instruction_overrides_learned_colors_and_detects_mismatch(tmp_path):
+    # 학습(초록·하늘)보다 지시사항(빨강·파랑)이 우선
+    prof, _ = build_profile([_styled_sample(tmp_path / "sample.dxf")],
+                            "치수선 치수보조선은 붉은색 구조물 파랑색, 치수선에 D19@200 표기, 치수선 양끝은 점")
+    c = prof.rules["color"]
+    assert (c["dim_line"], c["dim_ext"], c["outline"]) == (1, 1, 5)
+    assert prof.rules["rebar_dim"]["format"] == "{bar}@{s}" and prof.rules["dim"]["arrow"] == "DOT"
+    # 학습한 다른 양식 샘플을 지시사항 기준으로 검사하면 색·표기 불일치를 잡는다
+    r = check_compliance(tmp_path / "sample.dxf", prof)
+    bad = {c["key"] for c in r["checks"] if not c["ok"]}
+    assert {"color.dim_line", "color.dim_ext", "color.outline", "rebar_dim.format"} <= bad
+
+
+def test_parse_user_drawing_sentence():
+    r = parse_instructions("도면 구조도  치수선에  D19@200 기존 도면 학습해서 수정하기 치수선 치수보조선은 붉은색 "
+                           "구조물 파랑색 기준으로 치수선 양끝은 점으로  도면 크기에 맞게  자동화 조정")
+    assert not r["unparsed"]
+    assert r["rules"]["color"] == {"dim_line": 1, "dim_ext": 1, "outline": 5}
+    assert r["rules"]["dim"]["arrow"] == "DOT" and r["rules"]["scale_mode"] == "auto"
+    assert r["rules"]["rebar_dim"]["format"] == "{bar}@{s}"
+
+
+def test_auto_scale_overrides_fixed_instruction_scale(tmp_path):
+    prof, _ = build_profile([], "축척 1:200\n도면 크기에 맞게 자동 조정")
+    s = run_project("lwall", {}, tmp_path, profile=prof, total_length_m=10, preview=False)
+    assert s["drawing"]["scale"] < 200
+    prof2, _ = build_profile([], "축척 1:200")
+    s2 = run_project("lwall", {}, tmp_path / "f", profile=prof2, total_length_m=10, preview=False)
+    assert s2["drawing"]["scale"] == 200

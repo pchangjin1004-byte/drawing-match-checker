@@ -21,7 +21,7 @@ from ..learn import build_profile, ocr_available, parse_instructions
 from ..match import compare_drawings, visual_diff
 from ..project import run_project
 from ..quantity import DEFAULT_PRICES
-from ..standards import DEFAULT_STANDARD, RULE_LABELS, Profile, flatten
+from ..standards import COLOR_NAMES, DEFAULT_STANDARD, RULE_LABELS, Profile, flatten
 
 WORK = Path(os.environ.get("DRAWMATCH_WORKSPACE", "workspace")).resolve()
 PROJECTS = WORK / "projects"
@@ -106,6 +106,8 @@ def _profile_view(p: Profile) -> dict:
     for k, v in flatten(p.rules).items():
         if k == "layers":
             continue
+        if k.startswith("color.") and isinstance(v, int):
+            v = f"{v} ({COLOR_NAMES.get(v, '')})"
         rows.append({"key": k, "label": RULE_LABELS.get(k, k), "value": v, "source": p.source_of(k)})
     return {"rules": p.rules, "rows": rows, "meta": p.meta, "raw": p.to_dict()}
 
