@@ -392,7 +392,7 @@ function renderResult(s){
     ${s.reference?`<div id="tab-ref" hidden>${refHTML(s.reference)}</div>`:''}`;
   $$('#result .tabs button').forEach(b=>b.onclick=()=>{$$('#result .tabs button').forEach(x=>x.classList.toggle('on',x===b));tabs.forEach(([k])=>$('#tab-'+k).hidden=k!==b.dataset.t); pzAll($('#result'))});
   $('#fixNow')?.addEventListener('click', () => { $('#autoFix').checked = true; $('#runBtn').click(); });
-  $('#revApply')?.addEventListener('click', () => { rv.changes.forEach(ch => { const el = $('#calcForm').elements[ch.key]; if(!el) return; el.value = ch.after; el.classList.add('applied'); el.title = '자동 수정값'; }); toast(`수정값 ${rv.changes.length}개를 입력칸에 반영했습니다`); });
+  $('#revApply')?.addEventListener('click', () => { rv.changes.forEach(ch => { const el = $('#calcForm').elements.namedItem(ch.key); if(!el) return; el.value = ch.after; el.classList.add('applied'); el.title = '자동 수정값'; }); toast(`수정값 ${rv.changes.length}개를 입력칸에 반영했습니다`); });
 }
 function revHTML(rv){
   if(!rv.revised) return `<div class="muted">${esc(rv.summary_text)}</div>` + (rv.unresolved.length?revUnres(rv):'');
@@ -654,6 +654,8 @@ function impExtraHTML(r){
       <div class="scroll" style="max-height:300px"><table><tr><th>항목</th><th class="num">값</th><th>상태</th><th>근거</th></tr>
       ${d.rows.map(x=>`<tr><td>${esc(x.label)}<div class="small muted">${x.key}</div></td><td class="num">${fmtv(x.value)} ${esc(x.unit)}</td><td>${st(x.status)}</td><td class="small muted src" title="${esc(x.source)}">${esc(x.source)}</td></tr>`).join('')}</table></div>
       ${d.checks.map(c=>`<div class="small ${c.ok?'':'ng'}">${c.ok?'✔':'✖'} ${esc(c.name)} — ${esc(c.detail)}</div>`).join('')}
+      ${d.reference&&d.reference.length?`<h4 class="small" style="margin:10px 0 4px">참고 치수 <span class="muted">(지금 형식의 계산 입력은 아님 — 부벽·활동방지벽 등)</span></h4>
+        <table>${d.reference.map(x=>`<tr><td>${esc(x.label)}</td><td class="num">${fmtv(x.value)} ${esc(x.unit)}</td><td class="small muted src" title="${esc(x.source)}">${esc(x.source)}</td></tr>`).join('')}</table>`:''}
       <div class="small muted" style="margin-top:4px">'못 찾음'은 기본값이 들어갑니다. 원문에서 값을 확인해 입력칸에 직접 넣거나, 아래에서 라벨을 학습시키세요.</div>
     </div>
     <div>
@@ -671,7 +673,7 @@ function applyImport(){
   $$('#calcForm .applied').forEach(x=>{x.classList.remove('applied'); x.title='';});
   $$('.impChk').forEach(c => { if(!c.checked) return; const k = c.dataset.k;
     if(k==='__total_length'){ $('#totalLen').value = r.total_length.value; $('#totalLen').classList.add('applied'); n++; return; }
-    const el = $('#calcForm').elements[k]; if(!el) return; let v = r.params[k].value; if(typeof v==='number') v = +v.toFixed(4);
+    const el = $('#calcForm').elements.namedItem(k); if(!el) return; let v = r.params[k].value; if(typeof v==='number') v = +v.toFixed(4);
     if(el.tagName==='SELECT'){ const o=[...el.options].find(o=>o.value===String(v)||o.text===String(v)); if(!o) return; el.value=o.value; }
     else el.value = v;
     el.classList.add('applied'); el.title = '불러온 값 — ' + r.params[k].source; n++; });

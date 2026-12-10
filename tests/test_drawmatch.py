@@ -620,3 +620,80 @@ def test_api_auto_fix_and_learn(tmp_path, monkeypatch):
     assert c.post("/api/import/learn", json={"label": "x", "key": "없는키", "kind": "lwall"}).status_code == 400
     r = c.post("/api/import", data={"text": OLD_CALC, "kind": "auto"}).json()
     assert r["params"]["H"]["value"] == 4.5 and r["dims"]["derived"] == ["B"]
+
+
+COUNTERFORT_ROWS = """1. 설 계 조 건
+2부벽식 프리캐스트 옹벽
+옹벽높이(H) = | 6.000 | m, 기 초 폭(B) = | 5.000 | m, 옹벽연장(L) = | 2.000 | m
+배면높이 = | 3.000 | m, 배면경사 = 1 : | 1.5
+1) 콘크리트 단위중량 (Υc) | : | 24.500 | kN/m³
+2) 뒷채움 흙의 내부마찰각 (1) | : | 35.0 | °
+1) 뒷채움 흙의 단위중량 (Υt1) | : | 20.000 | kN/m³
+6) 기초지반의 마찰계수 (tanφB) | 0.431 | (흙과 콘크리트)
+7) 기초지반의 점착력 (C) | : | 0.000
+1) 과재 사하중(qd) | : | 0.000 | KN/㎡
+2) 과재 활하중(ql) | : | 13.000 | KN/㎡
+q 1: | 0.000 | KN/㎡ 부벽두께 : | 0.300 | m
+q 2: 13.000 | KN/㎡ 부벽간격 : | 1.000 | m
+0.150 | 1.300 | 3.550
+1.700 (PC 구간) | 3.300 | (현타 구간)
+구 분 | D | H | L | E
+COMB1 | 1.2 | 1.6 | 1.6
+1) 활 동
+안전율 (F.S) = Hu / ΣH | = | 1.388 | < | 1.5 | --- | N.G
+qmax | = | 299.632 | kN/m² ( 앞 굽 )
+qmin | = | 9.140 | kN/m² ( 뒷 굽 )
+qmax = | 299.632 | ≤qa | = | 600.000 | --- | O.K
+과재하중 | 2.340 | 2.190 | 5.125
+5.1 벽 체
+B(mm) | H(mm) | d(mm) | 피복(mm) | Mu(kN.m) | Vu(kN) | Mo(kN.m)
+1000.0 | 150.0 | 100.0 | 50.0 | 9.504 | 47.520 | 5.940
+1 단 | : H | 13 | - | C.T.C 125 | = | 1,013.416
+5.2 기 초
+B(mm) | H(mm) | d(mm) | 피복(mm) | Mu(kN.m) | Vu(kN) | Mo(kN.m)
+1000.0 | 500.0 | 420.0 | 80.0 | 38.486 | 192.430 | 22.865
+1 단 | : H | 16 | - | C.T.C 125 | = | 1,588.456
+1 단 | : H | 25 | - | C.T.C 125 | = | 4,053.656
+5.4 활동방지벽
+B(mm) | H(mm) | d(mm) | 피복(mm) | Mu(KN∙m) | Vu(kN) | Mo(KN∙m)
+1000.0 | 400.0 | 320.0 | 80.0 | 29.899 | 119.595 | 24.411
+1 단 | : H | 16 | - | C.T.C 125 | = | 1,588.456
+5.6 배력철근 산정
+ⅰ.벽체
+Used As | : | H13 - | C.T.C 250 | = | 506.80 | mm²(배면)"""
+
+
+def test_import_counterfort_calc_layout(tmp_path, monkeypatch):
+    """2부벽식 PC 옹벽 계산서 양식: 한 줄 여러 라벨, 띄어 쓴 라벨, 목록 번호 무시, 경사 1:n, 사·활하중 합,
+    단원 제목으로 철근 부위, 단면 제원표 두께·피복, 치수 체인(벽체|부벽|나머지), 참고 치수. 오인식 방지 포함."""
+    monkeypatch.setenv("DRAWMATCH_WORKSPACE", str(tmp_path))
+    r = extract(COUNTERFORT_ROWS.splitlines())
+    p = {k: v["value"] for k, v in r["params"].items()}
+    assert r["kind"] == "lwall"
+    assert (p["H"], p["B"], p["length"]) == (6.0, 5.0, 2.0)
+    assert p["beta"] == pytest.approx(33.69, abs=0.01) and p["phi"] == 35.0 and p["gamma"] == 20.0
+    assert p["mu"] == 0.431 and p["c"] == 0.0 and p["q"] == 13.0 and p["qa"] == 600.0
+    assert (p["t_top"], p["t_bot"], p["toe"], p["D"]) == (0.15, 0.15, 0.0, 0.5)    # D(고정하중) 표·(앞굽) 설명 무시
+    assert (p["cover_exposed"], p["cover_soil"]) == (50.0, 80.0)
+    assert (p["stem_bar"], p["stem_spacing"]) == ("D13", 125.0)
+    assert (p["heel_bar"], p["heel_spacing"]) == ("D25", 125.0)                     # 지배 단면(철근량 큰 쪽)
+    assert (p["dist_bar"], p["dist_spacing"]) == ("D13", 250.0)                     # 배력철근 > 벽체 소제목
+    ref = {x["key"]: x["value"] for x in r["dims"]["reference"]}
+    assert ref == {"__cf_t": 0.3, "__cf_s": 1.0, "__key_t": 0.4, "__cf_len": 1.3, "__pc_len": 1.7,
+                   "__cip_len": 3.3, "__qd": 0.0, "__ql": 13.0}
+    assert r["dims"]["ok"] and r["dims"]["found"] == r["dims"]["total"]
+    assert r["results"]["fs_sl"]["value"] == 1.388 and r["results"]["qmax"]["value"] == 299.632
+    assert "total" not in r["results"] and len(r["ng_rows"]) == 1
+
+
+def test_pdf_lines_merge_offset_values(tmp_path):
+    """값과 라벨의 글자 높이가 조금 달라도 같은 줄로 묶는다 (PDF 계산서)."""
+    import fitz
+    from drawmatch.importer import pdf_lines
+    doc = fitz.open()
+    pg = doc.new_page()
+    pg.insert_text((60, 110), "Height(H) =", fontsize=9)
+    pg.insert_text((150, 109.4), "3.000", fontsize=9.5)
+    pg.insert_text((200, 110), "m", fontsize=9)
+    pg.insert_text((60, 130), "Width(B) =", fontsize=9)
+    assert pdf_lines(pg)[0].replace(" ", "") == "Height(H)=|3.000|m"

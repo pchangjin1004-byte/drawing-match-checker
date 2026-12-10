@@ -30,8 +30,12 @@ def cmd_run(a):
         params = imp | params          # --params로 준 값이 우선
         print(f"[불러오기] 입력값 {len(imp)}개, 형상 치수 {r['dims']['found']}/{r['dims']['total']} 찾음"
               + (f", 기존 계산서 N.G 줄 {len(r['ng_rows'])}개" if r["ng_rows"] else ""))
-    s = run_project(a.type, params, a.out, Profile.load(a.profile) if a.profile else None,
-                    a.length, _load_json(a.prices) or None, preview=not a.no_preview, auto_fix=a.auto_fix)
+    try:
+        s = run_project(a.type, params, a.out, Profile.load(a.profile) if a.profile else None,
+                        a.length, _load_json(a.prices) or None, preview=not a.no_preview, auto_fix=a.auto_fix)
+    except ValueError as e:
+        print(f"[오류] 계산할 수 없습니다: {e}")
+        return 2
     rev = s.get("revision")
     if rev:
         print(f"[자동 수정] {rev['summary_text']}")
