@@ -14,9 +14,10 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 
 from ..calc import CALCULATORS
+from ..calc.calc_meta import FIELD_META
 from ..calc.common import LOAD_FACTORS, REBAR
 from ..compliance import check_compliance
-from ..importer import compare_reference, import_sources
+from ..importer import compare_reference, import_sources, learn_alias, load_aliases
 from ..learn import build_profile, ocr_available, parse_instructions
 from ..match import compare_drawings, visual_diff
 from ..project import run_project
@@ -33,68 +34,6 @@ for d in (PROJECTS, UPLOADS):
 
 app = FastAPI(title="도면자동화 대시보드")
 
-# 입력 항목 표시정보: (라벨, 단위, 그룹, 현장값 여부)
-FIELD_META = {
-    "project": ("공사명", "", "일반", False), "load_type": ("하중 타입", "", "일반", False),
-    "H": ("전체 높이 H", "m", "형상", False), "t_top": ("벽체 상단 두께", "m", "형상", False),
-    "t_bot": ("벽체 하단 두께", "m", "형상", False), "B": ("저판 폭 B", "m", "형상", False),
-    "toe": ("앞굽 길이", "m", "형상", False), "D": ("저판 두께 D", "m", "형상", False),
-    "W_in": ("내폭", "m", "형상", False), "Hw": ("내측 높이", "m", "형상", False),
-    "tw": ("측벽 두께", "m", "형상", False), "tb": ("저판 두께", "m", "형상", False),
-    "length": ("PC 1개 길이", "m", "형상", False),
-    "fck": ("콘크리트 fck", "MPa", "재료", False), "fy": ("철근 fy", "MPa", "재료", False),
-    "gamma_c": ("콘크리트 단위중량", "kN/m³", "재료", False),
-    "gamma": ("흙 단위중량 γ", "kN/m³", "지반·하중", True), "gamma_sat": ("포화 단위중량", "kN/m³", "지반·하중", True),
-    "phi": ("내부마찰각 φ", "°", "지반·하중", True), "c": ("점착력 c", "kPa", "지반·하중", True),
-    "beta": ("배면 경사 β", "°", "지반·하중", False), "qa": ("허용지지력 qa", "kN/m²", "지반·하중", True),
-    "mu": ("저판 마찰계수 μ", "", "지반·하중", True), "cb": ("저판 부착력 cb", "kPa", "지반·하중", True),
-    "q": ("상재하중 q", "kN/m²", "지반·하중", True), "hw": ("지하수위 (저판 하면 위)", "m", "지반·하중", True),
-    "kh": ("수평지진계수 kh", "", "지반·하중", True), "q_seismic_ratio": ("지진시 상재 비율", "", "지반·하중", False),
-    "cover_soil": ("피복 (흙 접함)", "mm", "철근", False), "cover_exposed": ("피복 (노출)", "mm", "철근", False),
-}
-FIELD_META.update({
-    # PC 박스
-    "Wi": ("내폭", "m", "형상", False), "Hi": ("내공 높이", "m", "형상", False),
-    "tt": ("상부 슬래브 두께", "m", "형상", False), "haunch": ("헌치", "m", "형상", False),
-    "Hc": ("토피", "m", "지반·하중", True), "w_pave": ("포장/도상 하중", "kN/m²", "지반·하중", False),
-    "P_live": ("활하중 (도로 후륜/철도 축중)", "kN", "지반·하중", True), "impact": ("충격계수", "", "지반·하중", True),
-    "defl_limit": ("처짐 목표", "mm", "지반·하중", False),
-    # 직벽식
-    "De": ("H-PILE 근입깊이", "m", "형상", True), "tp": ("PC 벽판 두께", "m", "형상", False),
-    "panel_embed": ("벽판 근입", "m", "형상", False), "spacing": ("H-PILE 간격", "m", "형상", False),
-    "pile": ("H-PILE 규격", "", "형상", False), "fa_steel": ("강재 허용휨응력", "MPa", "재료", False),
-    "N": ("지반 N값", "", "지반·하중", True), "disp_limit": ("허용 두부변위", "mm", "지반·하중", True),
-    # 전철주 기초
-    "M0": ("전철주 반력 모멘트 M0", "kN·m", "하중", True), "H0": ("전철주 반력 수평력 H0", "kN", "하중", True),
-    "V0": ("전철주 연직력 V0", "kN", "하중", False), "pole_h": ("전주 높이", "m", "하중", False),
-    "pole_b": ("전주 폭", "m", "하중", False), "wind": ("설계 풍압", "kN/m²", "하중", True),
-    "L": ("기초 길이 L (선로방향)", "m", "형상", False), "top_proj": ("지표 위 돌출", "m", "형상", False),
-    "passive_ratio": ("수동토압 감소계수", "", "지반·하중", False),
-    # 점검로
-    "Lc": ("캔틸레버 길이", "m", "형상", False), "t_root": ("고정단 두께", "m", "형상", False),
-    "t_tip": ("끝단 두께", "m", "형상", False), "back_h": ("부착판 높이", "m", "형상", False),
-    "back_t": ("부착판 두께", "m", "형상", False), "w_finish": ("마감/그레이팅", "kN/m²", "하중", False),
-    "q_crowd": ("군집하중", "kN/m²", "하중", True), "rail_h": ("난간 수평하중", "kN/m", "하중", False),
-    "rail_height": ("난간 높이", "m", "하중", False), "defl_ratio": ("처짐 한계 L/", "", "하중", False),
-    "n_anchor": ("앵커 수 (PC 1개)", "본", "앵커", False), "anchor_z": ("앵커 상하 간격", "m", "앵커", False),
-    "Ta": ("앵커 허용인장 (제품)", "kN", "앵커", True), "Va": ("앵커 허용전단 (제품)", "kN", "앵커", True),
-    # 승강장
-    "platform_type": ("승강장 형식", "", "일반", False),
-    # 헬리컬파일
-    "use_helical": ("헬리컬파일 보강", "", "헬리컬파일", False), "hp_count": ("말뚝 수 (1개소)", "본", "헬리컬파일", False),
-    "hp_per_row": ("열별 본수 (PC 1개, 2열)", "본", "헬리컬파일", False), "hp_edge": ("끝단~말뚝 중심", "m", "헬리컬파일", False),
-    "hp_shaft_d": ("강관 외경", "mm", "헬리컬파일", False), "hp_shaft_t": ("강관 두께", "mm", "헬리컬파일", False),
-    "hp_fy": ("강관 fy", "MPa", "헬리컬파일", False), "hp_helix": ("헬릭스 직경 (아래부터, 쉼표)", "mm", "헬리컬파일", False),
-    "hp_helix_spacing": ("헬릭스 간격", "m", "헬리컬파일", False), "hp_length": ("근입 길이", "m", "헬리컬파일", False),
-    "hp_head_depth": ("말뚝 두부 깊이", "m", "헬리컬파일", False), "hp_disp_limit": ("허용 수평변위", "mm", "헬리컬파일", False),
-    "hp_gwl_depth": ("지하수위 깊이 (0=없음)", "m", "헬리컬파일", True),
-})
-for k in ("stem", "heel", "toe", "dist", "wall", "slab", "slab_top", "out", "in", "panel", "main"):
-    name = {"stem": "벽체 주철근", "heel": "뒷굽 주철근", "toe": "앞굽 철근", "dist": "배력철근",
-            "wall": "측벽 주철근", "slab": "저판 하면", "slab_top": "저판 상면", "out": "외측(우각부) 주철근",
-            "in": "내측(중앙) 주철근", "panel": "벽판 수평 주철근", "main": "주철근"}[k]
-    FIELD_META[f"{k}_bar"] = (f"{name} 규격", "", "철근", False)
-    FIELD_META[f"{k}_spacing"] = (f"{name} 간격", "mm", "철근", False)
 
 
 def _profile() -> Profile:
@@ -152,7 +91,8 @@ def api_run(payload: dict = Body(...)):
     pid = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
     try:
         s = run_project(kind, payload.get("params", {}), PROJECTS / pid, _profile(),
-                        float(payload.get("total_length", 20)), payload.get("prices"))
+                        float(payload.get("total_length", 20)), payload.get("prices"),
+                        auto_fix=bool(payload.get("auto_fix")))
     except ValueError as e:
         raise HTTPException(400, str(e))
     except (ArithmeticError, np.linalg.LinAlgError, TypeError) as e:
@@ -177,6 +117,24 @@ async def api_import(files: list[UploadFile] = File(default=[]), text: str = For
         raise HTTPException(400, str(e))
     except Exception as e:  # 손상 파일 등
         raise HTTPException(400, f"불러오기 실패 ({type(e).__name__}): {e}")
+
+
+@app.post("/api/import/learn")
+def api_import_learn(payload: dict = Body(...)):
+    """인식 못 한 라벨을 입력 키로 학습 (다음 불러오기부터 자동 인식). key가 빈 값이면 학습 삭제."""
+    key, kind = payload.get("key", ""), payload.get("kind") or None
+    if key and kind in CALCULATORS and key not in asdict(CALCULATORS[kind][0]()):
+        raise HTTPException(400, f"{kind} 형식에 없는 입력 키: {key}")
+    try:
+        al = learn_alias(payload.get("label", ""), key, kind)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"n": len(al)}
+
+
+@app.get("/api/import/aliases")
+def api_import_aliases():
+    return load_aliases()
 
 
 @app.get("/api/projects")

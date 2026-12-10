@@ -175,6 +175,7 @@ tr.chk td{background:#fffbea}
       <div class="grp"><h4 class="small muted">내역</h4>
         <div class="fields"><label class="f"><span id="totalLenLab">시공 연장 (m)</span><input id="totalLen" type="number" step="any" value="20"></label></div>
       </div>
+      <label class="small row" style="gap:6px;margin-top:10px"><input type="checkbox" id="autoFix" style="width:auto"> N.G면 자동 수정해 수정본 만들기 <span class="muted">(3.안정 → 4.단면 순서, 현장값은 그대로)</span></label>
       <div class="row" style="margin-top:10px"><button class="btn" id="runBtn">실행</button><button class="btn sec" id="resetBtn" type="button">기본값</button></div>
     </div>
     <div class="card" id="result">
@@ -355,8 +356,8 @@ $('#resetBtn').onclick = buildForm;
 $('#runBtn').onclick = async () => {
   const b=$('#runBtn'); b.disabled=true; b.textContent='계산 중…';
   try{
-    const s = await api('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:KIND,params:readForm(),total_length:parseFloat($('#totalLen').value),reference:(IMPORT&&$('#impUseRef')?.checked&&Object.keys(IMPORT.res.results).length)?IMPORT.res.results:null})});
-    renderResult(s); toast('완료: 계산서·도면·내역서가 생성되었습니다');
+    const s = await api('/api/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:KIND,params:readForm(),total_length:parseFloat($('#totalLen').value),auto_fix:$('#autoFix').checked,reference:(IMPORT&&$('#impUseRef')?.checked&&Object.keys(IMPORT.res.results).length)?IMPORT.res.results:null})});
+    renderResult(s); toast(s.revision&&s.revision.revised ? '완료: N.G를 자동 수정한 수정본을 만들었습니다 ([수정 내역] 탭)' : '완료: 계산서·도면·내역서가 생성되었습니다', 4500);
     if(matchMedia('(max-width:1100px)').matches) $('#result').scrollIntoView({behavior:'smooth'});
   }catch(e){toast('오류: '+e.message,6000)}
   b.disabled=false; b.textContent='실행';
@@ -366,7 +367,8 @@ $('#runBtn').onclick = async () => {
 function renderResult(s){
   LAST = s;
   const c = s.calc, sm = c.summary, base = `/files/projects/${s.id}/`;
-  const tabs = [['calc','구조계산서'],['dwg','도면'],['boq','내역서'],['qa','검사']].concat(s.reference?[['ref','기존 비교']]:[]);
+  const rv = s.revision;
+  const tabs = (rv?[['rev','수정 내역']]:[]).concat([['calc','구조계산서'],['dwg','도면'],['boq','내역서'],['qa','검사']]).concat(s.reference?[['ref','기존 비교']]:[]);
   $('#result').innerHTML = `
     <div class="row" style="justify-content:space-between;margin-bottom:10px">
       <div><b>${esc(c.title)}</b> <span class="muted small">${s.load_type} · ${s.created.replace('T',' ')}</span></div>
@@ -377,16 +379,35 @@ function renderResult(s){
       <div class="card kpi"><div class="lab">도면↔계산서·내역 일치율</div><div class="val ${pctCls(s.match.rate)}">${s.match.rate}%</div><div class="bar"><i style="width:${s.match.rate}%"></i></div></div>
       <div class="card kpi"><div class="lab">공사비 (예시 단가)</div><div class="val">${fmt(s.quantities.total)}</div><div class="hint">${s.quantities.unit==='개소' ? `${s.quantities.n_pc}개소` : `PC ${s.quantities.n_pc}개 · 연장 ${s.quantities.total_length_m} m`}</div></div>
     </div>
-    <div class="links">${Object.entries({calc_xlsx:'계산서 엑셀',dxf:'일반도 DXF',png:'도면 PNG',boq_xlsx:'내역서 엑셀'}).map(([k,l])=>s.files[k]?`<a href="${base}${encodeURIComponent(s.files[k])}">⬇ ${l}</a>`:'').join('')}</div>
+    ${rv&&rv.revised?`<div class="small" style="margin:0 0 8px;padding:8px 10px;border-radius:8px;background:rgba(80,160,255,.12)"><b>수정본</b> — ${esc(rv.summary_text)}</div>`:''}
+    ${!sm.ok&&!(rv&&rv.revised)?`<div class="row small" style="margin:0 0 8px"><span class="ng">N.G ${sm.count_ng}건</span><button type="button" class="btn sec" id="fixNow">자동 수정해서 수정본 만들기</button></div>`:''}
+    <div class="links">${Object.entries({calc_xlsx:rv&&rv.revised?'계산서 엑셀 (수정본)':'계산서 엑셀',calc_xlsx_original:'원본 계산서 엑셀',dxf:'일반도 DXF',png:'도면 PNG',boq_xlsx:'내역서 엑셀'}).map(([k,l])=>s.files[k]?`<a href="${base}${encodeURIComponent(s.files[k])}">⬇ ${l}</a>`:'').join('')}</div>
     ${c.needs_input.length?`<div class="small warn" style="margin:6px 0 10px">● 현장 확인 필요: ${c.needs_input.join(', ')}</div>`:''}
     <div class="tabs">${tabs.map(([k,l],i)=>`<button data-t="${k}" class="${i?'':'on'}">${l}</button>`).join('')}</div>
-    <div id="tab-calc">${calcHTML(c)}</div>
+    ${rv?`<div id="tab-rev">${revHTML(rv)}</div>`:''}
+    <div id="tab-calc" ${rv?'hidden':''}>${calcHTML(c)}</div>
     <div id="tab-dwg" hidden>${s.files.png?`<div class="small muted" style="margin-bottom:6px">축척 1:${s.drawing.scale} · 치수스타일 ${s.drawing.dimstyle}</div><div class="pz"><img src="${base}${encodeURIComponent(s.files.png)}"></div>`:'미리보기 없음'}</div>
     <div id="tab-boq" hidden>${boqHTML(s.quantities)}</div>
     <div id="tab-qa" hidden>${qaHTML(s)}</div>
     ${s.reference?`<div id="tab-ref" hidden>${refHTML(s.reference)}</div>`:''}`;
   $$('#result .tabs button').forEach(b=>b.onclick=()=>{$$('#result .tabs button').forEach(x=>x.classList.toggle('on',x===b));tabs.forEach(([k])=>$('#tab-'+k).hidden=k!==b.dataset.t); pzAll($('#result'))});
+  $('#fixNow')?.addEventListener('click', () => { $('#autoFix').checked = true; $('#runBtn').click(); });
+  $('#revApply')?.addEventListener('click', () => { rv.changes.forEach(ch => { const el = $('#calcForm').elements[ch.key]; if(!el) return; el.value = ch.after; el.classList.add('applied'); el.title = '자동 수정값'; }); toast(`수정값 ${rv.changes.length}개를 입력칸에 반영했습니다`); });
 }
+function revHTML(rv){
+  if(!rv.revised) return `<div class="muted">${esc(rv.summary_text)}</div>` + (rv.unresolved.length?revUnres(rv):'');
+  return `<div class="small muted" style="margin-bottom:6px">${esc(rv.summary_text)}</div>
+  <table><tr><th>변경 항목</th><th class="num">수정 전</th><th class="num">수정 후</th><th>단위</th><th>확인</th></tr>
+  ${rv.changes.map(c=>`<tr><td>${esc(c.label)}<div class="small muted">${c.key}</div></td><td class="num">${fmtv(c.before)}</td><td class="num"><b>${fmtv(c.after)}</b></td><td>${esc(c.unit)}</td><td class="small warn">${esc(c.check||'')}</td></tr>`).join('')}</table>
+  <div class="row" style="margin:8px 0"><button type="button" class="btn sec" id="revApply">수정값을 입력칸에 반영</button></div>
+  <h3>수정 전 N.G ${rv.ng_before.length}건</h3>
+  <table><tr><th>구분</th><th>항목</th><th class="num">계산값</th><th class="num">허용값</th><th>수정 후</th></tr>
+  ${rv.ng_before.map(x=>{const still=rv.ng_after.some(y=>y.section===x.section&&y.name===x.name);return `<tr><td class="small">${esc(x.section)}</td><td>${esc(x.name)}</td><td class="num">${fmtv(x.value)}</td><td class="num">${x.op} ${fmtv(x.limit)}</td><td>${still?'<span class="badge ng">미해결</span>':'<span class="badge ok">O.K</span>'}</td></tr>`}).join('')}</table>
+  ${rv.unresolved.length?revUnres(rv):''}
+  <h3>조정 단계</h3><ol class="small">${rv.steps.map(st=>`<li>[${esc(st.phase)}] ${esc(st.label)} ${fmtv(st.before)} → ${fmtv(st.after)} <span class="muted">(남은 N.G ${st.ng_left})</span></li>`).join('')}</ol>
+  <p class="small warn">${esc(rv.note)}</p>`;
+}
+function revUnres(rv){ return `<div class="small ng" style="margin:8px 0">${rv.unresolved.map(u=>`미해결: ${esc(u.name)} — ${esc(u.reason)}`).join('<br>')}</div>`; }
 function calcHTML(c){
   return c.sections.map(sec => `<h3>${sec.no}. ${sec.title}</h3>` +
     (sec.items.length?`<table><tr><th>항목</th><th>값</th><th>단위</th><th>산식 / 기준</th></tr>${sec.items.map(i=>`<tr><td>${esc(i.name)}</td><td class="num">${typeof i.value==='number'?fmt(i.value,3):esc(i.value)}</td><td>${esc(i.unit)}</td><td class="small muted">${esc(i.formula)} ${esc(i.ref)}</td></tr>`).join('')}</table>`:'') +
@@ -611,10 +632,38 @@ function renderImport(){
         : '<div class="muted small">찾은 결과값(안전율·지반반력·수량)이 없습니다.</div>'}
       </div>
     </div>`;
+  $('#impResult').insertAdjacentHTML('beforeend', impExtraHTML(r));
+  $$('.learnBtn').forEach(b => b.onclick = async () => {
+    const i = +b.dataset.i, key = $(`#learnKey${i}`).value; if(!key) return toast('입력 항목을 고르세요');
+    try{ await api('/api/import/learn',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:r.unmatched[i].label,key,kind:r.kind})});
+      toast(`'${r.unmatched[i].label}' → ${fieldLabel(key)} 학습 — 다시 인식합니다`); doImport({files:IMPORT.files, text:IMPORT.text}, r.kind); }catch(e){ toast('오류: '+e.message, 5000); }
+  });
+  if(r.ng_rows && r.ng_rows.length) $('#autoFix').checked = true;
   $('#impKind').onchange = e => doImport({files:IMPORT.files, text:IMPORT.text}, e.target.value);
   $('#impAll')?.addEventListener('change', e => $$('.impChk').forEach(c=>c.checked=e.target.checked));
   $('#impClear')?.addEventListener('click', () => { IMPORT=null; $('#impResult').innerHTML=''; });
   $('#impApply')?.addEventListener('click', applyImport);
+}
+function impExtraHTML(r){
+  const d = r.dims || {rows:[],checks:[]};
+  const st = x => x==='찾음'?'<span class="badge ok">찾음</span>':x==='유도'?'<span class="badge">유도</span>':'<span class="badge ng">못 찾음</span>';
+  const keys = Object.keys(META.calculators[r.kind].defaults).filter(k=>!['project','confirmed','load_type'].includes(k));
+  const opts = '<option value="">입력 항목 선택…</option>' + keys.map(k=>`<option value="${k}">${esc(fieldLabel(k))} (${k})</option>`).join('');
+  return `<div class="grid g2" style="margin-top:12px">
+    <div><h3 style="margin-top:0">전체 치수 확인 — 형상 ${d.found}/${d.total} ${d.ok?'<span class="badge ok">정합</span>':'<span class="badge ng">불일치 있음</span>'}</h3>
+      <div class="scroll" style="max-height:300px"><table><tr><th>항목</th><th class="num">값</th><th>상태</th><th>근거</th></tr>
+      ${d.rows.map(x=>`<tr><td>${esc(x.label)}<div class="small muted">${x.key}</div></td><td class="num">${fmtv(x.value)} ${esc(x.unit)}</td><td>${st(x.status)}</td><td class="small muted src" title="${esc(x.source)}">${esc(x.source)}</td></tr>`).join('')}</table></div>
+      ${d.checks.map(c=>`<div class="small ${c.ok?'':'ng'}">${c.ok?'✔':'✖'} ${esc(c.name)} — ${esc(c.detail)}</div>`).join('')}
+      <div class="small muted" style="margin-top:4px">'못 찾음'은 기본값이 들어갑니다. 원문에서 값을 확인해 입력칸에 직접 넣거나, 아래에서 라벨을 학습시키세요.</div>
+    </div>
+    <div>
+      ${r.ng_rows&&r.ng_rows.length?`<h3 style="margin-top:0">기존 계산서 N.G ${r.ng_rows.length}줄</h3><div class="small ng">${r.ng_rows.slice(0,8).map(esc).join('<br>')}</div>
+        <div class="small" style="margin:6px 0 12px">→ [실행] 아래 <b>자동 수정</b>을 켜 두었습니다. 실행하면 3.안정 → 4.단면 순서로 고쳐 수정본을 만듭니다.</div>`:''}
+      <h3 style="margin-top:0">인식 못 한 줄 ${r.unmatched?r.unmatched.length:0}개 — 학습</h3>
+      ${r.unmatched&&r.unmatched.length?`<div class="scroll" style="max-height:260px"><table><tr><th>라벨</th><th class="num">값</th><th>입력 항목</th><th></th></tr>
+      ${r.unmatched.map((u,i)=>`<tr><td class="small">${esc(u.label)}</td><td class="num">${fmtv(u.value)} ${esc(u.unit)}</td><td><select id="learnKey${i}" style="width:160px">${opts}</select></td><td><button type="button" class="btn sec learnBtn" data-i="${i}">학습</button></td></tr>`).join('')}</table></div>
+      <div class="small muted">학습한 라벨은 다음 불러오기부터 자동으로 인식합니다.</div>`:'<div class="small muted">없음</div>'}
+    </div></div>`;
 }
 function fmtv(v){ return typeof v==='number' ? (Math.abs(v)>=1000 ? fmt(v,0) : String(+v.toFixed(4))) : esc(v ?? ''); }
 function applyImport(){

@@ -534,3 +534,89 @@ def test_rebar_chain_text_is_exact_and_split_when_short(tmp_path):
     texts = [e.dxf.text for e in dr.msp.query("DIMENSION")]
     assert texts == ["2@150\\X=300", "8@250=2.000"]
     assert check_compliance(tmp_path / "platform.dxf")["rate"] == 100.0
+
+
+OLD_CALC = """L형 옹벽 구조계산서 (도로)
+H(mm)\tt1(mm)\tt2(mm)\tD(mm)\t앞굽(mm)
+4500\t300\t450\t500\t0
+뒷굽 길이\t1,500\tmm
+벽체 주철근\tH22@250
+뒷굽 주철근 D19@200 , 배력철근 D13@250
+허용지지력 qa = 250 kN/m2
+전도 안전율\t1.65\t>2.0\tN.G
+벽 기준 높이 3.9 m"""
+
+
+def test_import_table_rebar_heel_and_dimension_check(tmp_path, monkeypatch):
+    """표(머리글+값 줄)·철근 표기(H→D)·뒷굽→저판 폭 유도, 전체 치수 정합성, 기존 N.G 줄 인식."""
+    monkeypatch.setenv("DRAWMATCH_WORKSPACE", str(tmp_path))
+    r = extract(rows_from_text(OLD_CALC))
+    p = {k: v["value"] for k, v in r["params"].items()}
+    assert (p["H"], p["t_top"], p["t_bot"], p["D"], p["toe"]) == (4.5, 0.3, 0.45, 0.5, 0.0)
+    assert (p["stem_bar"], p["stem_spacing"], p["heel_bar"], p["dist_spacing"]) == ("D22", 250, "D19", 250)
+    assert p["B"] == pytest.approx(1.95) and r["params"]["B"]["confidence"] == "derived"
+    assert r["dims"]["ok"] and r["dims"]["found"] >= 6 and r["dims"]["derived"] == ["B"]
+    assert len(r["ng_rows"]) == 1 and any(u["label"].startswith("벽 기준 높이") for u in r["unmatched"])
+    # 저판 폭이 따로 적혀 있는데 앞굽+벽체+뒷굽과 다르면 불일치로 잡는다
+    bad = extract(rows_from_text(OLD_CALC + "\n저판 폭 B = 2.5 m"))
+    assert not bad["dims"]["ok"] and any("≠" in c["detail"] for c in bad["dims"]["checks"])
+
+
+def test_import_learns_user_label(tmp_path, monkeypatch):
+    from drawmatch.importer import learn_alias
+    monkeypatch.setenv("DRAWMATCH_WORKSPACE", str(tmp_path))
+    assert "H" not in extract(rows_from_text("L형 옹벽\n벽 기준 높이 3.9 m"))["params"]
+    learn_alias("벽 기준 높이", "H", "lwall")
+    r = extract(rows_from_text("L형 옹벽\n벽 기준 높이 4,100 mm"))
+    assert r["params"]["H"]["value"] == 4.1 and "학습" in r["params"]["H"]["note"]
+    assert "H" not in extract(rows_from_text("U형 수로\n벽 기준 높이 3.9 m"))["params"]   # 다른 형식엔 적용 안 함
+
+
+def test_auto_revise_fixes_stability_then_section():
+    from drawmatch.revise import auto_revise
+    from drawmatch.calc.calc_meta import site_keys
+    p = {"H": 4.5, "B": 2.0, "stem_spacing": 300, "heel_bar": "D13"}
+    r = auto_revise("lwall", p)
+    assert not r["ok_before"] and r["ok_after"] and r["count_ng_after"] == 0
+    ch = {c["key"]: c for c in r["changes"]}
+    assert ch["B"]["after"] > 2.0                                        # 안정: 저판 폭 증가
+    assert {"stem_bar", "stem_spacing"} & set(ch)                       # 단면: 벽체 철근 보강
+    phases = [s["phase"] for s in r["steps"]]
+    assert phases == sorted(phases, key=lambda x: x.startswith("4"))    # 3.안정 → 4.단면 순서
+    assert all(r["params_after"][k] == r["params_before"][k] for k in site_keys("lwall"))
+    assert auto_revise("lwall", {})["revised"] is False                 # O.K면 그대로
+
+
+def test_auto_revise_keeps_site_values_and_reports_unresolved():
+    from drawmatch.revise import auto_revise
+    r = auto_revise("vwall", {"H": 4.5, "De": 4.0})
+    assert r["params_after"]["De"] == 4.0                               # 근입깊이는 현장값 — 안 바꿈
+    assert r["unresolved"] and "현장값" in r["unresolved"][0]["reason"]
+    assert any(c["check"] for c in r["changes"])                        # 파일 규격·간격 변경은 확인 표시
+
+
+def test_run_project_auto_fix_writes_revised_set(tmp_path):
+    import openpyxl
+    s = run_project("lwall", {"H": 4.5, "B": 2.0, "stem_spacing": 300}, tmp_path, preview=False, auto_fix=True)
+    f = s["files"]
+    assert s["calc"]["summary"]["ok"] and s["revision"]["revised"]
+    assert f["calc_xlsx"].endswith("_수정본.xlsx") and f["calc_xlsx_original"].endswith("_원본.xlsx")
+    assert f["dxf"].endswith("_수정본.dxf") and f["boq_xlsx"].endswith("_수정본.xlsx")
+    wb = openpyxl.load_workbook(tmp_path / f["calc_xlsx"])
+    assert "수정내역" in wb.sheetnames and "수정본" in str(wb["표지"]["B4"].value)
+    assert s["match"]["rate"] == 100.0                                  # 수정본 도면·계산서 일치
+    ok = run_project("lwall", {}, tmp_path / "ok", preview=False, auto_fix=True)
+    assert ok["revision"] is None and not ok["files"]["calc_xlsx_original"]
+
+
+def test_api_auto_fix_and_learn(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from drawmatch.web.app import app
+    monkeypatch.setenv("DRAWMATCH_WORKSPACE", str(tmp_path))
+    c = TestClient(app)
+    s = c.post("/api/run", json={"kind": "lwall", "params": {"H": 4.5, "B": 2.0}, "auto_fix": True}).json()
+    assert s["revision"]["revised"] and s["calc"]["summary"]["ok"]
+    assert c.post("/api/import/learn", json={"label": "벽 기준 높이", "key": "H", "kind": "lwall"}).status_code == 200
+    assert c.post("/api/import/learn", json={"label": "x", "key": "없는키", "kind": "lwall"}).status_code == 400
+    r = c.post("/api/import", data={"text": OLD_CALC, "kind": "auto"}).json()
+    assert r["params"]["H"]["value"] == 4.5 and r["dims"]["derived"] == ["B"]

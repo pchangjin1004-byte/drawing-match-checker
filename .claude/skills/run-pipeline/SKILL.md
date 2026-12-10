@@ -12,6 +12,8 @@ description: 구조계산→도면생성→내역산출→검사를 일괄 실�
    `python -m drawmatch run --type <형식> --params <json> --length <연장> --profile workspace/profile.json --out workspace/<이름>`
 5. `workspace/<이름>/project.json`을 읽어 보고한다:
    - N.G 항목 (값/허용값)과 개선안 (예: 활동 부족 → 저판 폭 증가 또는 전단키)
+   - 사용자가 N.G 수정을 원하면 `--auto-fix`로 다시 돌려 수정본을 만든다 (3.안정→4.단면, 현장값은 안 바꿈). `project.json`의 `revision.changes`(전→후)와 `unresolved`(미해결·이유)를 보고한다
+   - 기존 계산서에서 시작하면 먼저 `python -m drawmatch import <파일>`로 인식값·전체 치수(못 찾음·불일치)를 확인하고, `run --from <파일>`로 실행한다
    - 도면 표준 적용률 %, 도면↔계산서·내역 일치율 % (100% 미만이면 원인)
    - PC 개수, 공사비 합계 (예시 단가임을 명시)
    - 생성 파일 경로 (계산서 xlsx, 일반도 dxf/png, 내역서 xlsx)
