@@ -158,9 +158,13 @@ def guess_kind(text: str) -> tuple[str, dict]:
     return (best if score[best] > 0 else "lwall"), score
 
 
+RAIL_RX = r"철도|열차|KR\s*CODE|KRL|궤도|도상|전차선"
+ROAD_RX = r"도로교|도로\s*하중|DB\s*-?\s*24|KL\s*-?\s*510|차량\s*하중|하중\s*타입\s*\|?\s*도로"
+
+
 def guess_load_type(text: str) -> str | None:
-    rail = len(re.findall(r"철도|열차|KR\s*CODE|KRL|궤도|도상|전차선", text, re.I))
-    road = len(re.findall(r"도로교|도로\s*하중|DB\s*-?\s*24|KL\s*-?\s*510|차량\s*하중|하중\s*타입\s*\|?\s*도로", text, re.I))
+    rail = len(re.findall(RAIL_RX, text, re.I))
+    road = len(re.findall(ROAD_RX, text, re.I))
     if rail == road == 0:
         return None
     return "rail" if rail > road else "road"

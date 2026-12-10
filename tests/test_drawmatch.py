@@ -534,3 +534,90 @@ def test_rebar_chain_text_is_exact_and_split_when_short(tmp_path):
     texts = [e.dxf.text for e in dr.msp.query("DIMENSION")]
     assert texts == ["2@150\\X=300", "8@250=2.000"]
     assert check_compliance(tmp_path / "platform.dxf")["rate"] == 100.0
+
+
+# ----------------------------------------------- 서버 없이 불러오기 (브라우저 엔진 = importer.py 규칙 사본)
+def test_offline_bundle_in_sync():
+    """index.html에 넣은 인식 규칙 사본이 importer.py와 같아야 한다 (다르면 python -m drawmatch.web.offline)."""
+    from drawmatch.web.offline import bundle_json, embedded_json
+    assert embedded_json() == bundle_json(), "규칙 사본이 낡았습니다: python -m drawmatch.web.offline 실행"
+
+
+def _run_js_extract(cases):
+    """index.html의 ImportEngine.extract를 node로 돌린다."""
+    import shutil
+    import subprocess
+    from drawmatch.web.offline import INDEX, embedded_json
+    if not shutil.which("node"):
+        pytest.skip("node 없음")
+    html = INDEX.read_text("utf-8")
+    eng = html.split("// ====================== IMPORT-ENGINE-START", 1)[1].split("// ====================== IMPORT-ENGINE-END", 1)[0]
+    js = (f"const B = {embedded_json()};\n//{eng}\nImportEngine.init(B.rules);\n"
+          f"const cases = {json.dumps(cases, ensure_ascii=False)};\n"
+          "process.stdout.write(JSON.stringify(cases.map(([rows, kind, fb]) => "
+          "ImportEngine.extract(rows, kind, fb, B.meta.calculators))));")
+    out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def _norm(r):
+    return json.loads(json.dumps(r, ensure_ascii=False, default=str))
+
+
+def test_offline_engine_matches_python(tmp_path):
+    from drawmatch.importer import rows_from_file
+    cases = [(rows_from_text(PASTED), "auto", "lwall"),
+             (rows_from_text("L형 옹벽\n허용지지력 | 99999 | kN/m2\n벽체 상단 두께 | 250"), "auto", "lwall"),
+             (rows_from_text("허용지지력 200"), "auto", "pcbox"),
+             (rows_from_text("앞toe 3\nBOX 암거 구조계산\n토피 1,200 mm\n콘크리트 | m3 | 12.5\n이형철근 | kg | 1,250"), "auto", "lwall")]
+    for kind in ("lwall", "pcbox", "walkway"):
+        s = run_project(kind, {}, tmp_path / kind, total_length_m=30, preview=False)
+        rows = rows_from_file(tmp_path / kind / s["files"]["calc_xlsx"])[0] + rows_from_file(tmp_path / kind / s["files"]["boq_xlsx"])[0]
+        cases.append((rows, "auto", "lwall"))
+    js = _run_js_extract(cases)
+    for (rows, kind, fb), j in zip(cases, js):
+        p = _norm(extract(rows, kind, fb))
+        for k in ("kind", "kind_guess", "kind_score", "load_type", "params", "total_length", "results", "n_rows"):
+            assert j[k] == p[k], (k, rows[:3])
+    assert js[1]["params"]["qa"]["confidence"] == "check"       # 불일치(상식 범위 밖) 검출도 같게
+
+
+def test_offline_import_in_browser_without_server(tmp_path):
+    """서버가 꺼진 화면(파일로 연 index.html)에서 엑셀·Word를 넣어도 'Failed to fetch' 없이 값이 인식된다."""
+    import shutil
+    import subprocess
+    import zipfile
+    from drawmatch.web.offline import INDEX
+    if not shutil.which("node") or subprocess.run(["node", "-e", "require('playwright')"], capture_output=True).returncode:
+        pytest.skip("node playwright 없음")
+    s = run_project("uflume", {}, tmp_path, total_length_m=30, preview=False)
+    xlsx = tmp_path / s["files"]["calc_xlsx"]
+    docx = tmp_path / "보고서.docx"
+    body = "".join(f"<w:p><w:r><w:t>{l}</w:t></w:r></w:p>" for l in PASTED.replace("\t", " ").splitlines())
+    with zipfile.ZipFile(docx, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml", f'<w:document xmlns:w="w"><w:body>{body}</w:body></w:document>')
+    js = """
+const { chromium } = require('playwright');
+(async () => {
+  const b = await chromium.launch(); const pg = await b.newPage(); const out = [];
+  await pg.goto(process.argv[1]); await pg.waitForSelector('#srvBanner');
+  await pg.click('nav button[data-page=run]');
+  for (const f of process.argv.slice(2)) {
+    await pg.evaluate(() => { document.querySelector('#impResult').innerHTML = ''; });
+    await pg.setInputFiles('#impFiles', f);
+    await pg.waitForSelector('#impApply', { timeout: 15000 });
+    out.push(await pg.evaluate(() => ({ text: document.querySelector('#impResult').innerText,
+      kind: IMPORT.res.kind, params: Object.fromEntries(Object.entries(IMPORT.res.params).map(([k, v]) => [k, v.value])) })));
+  }
+  await b.close(); process.stdout.write(JSON.stringify(out));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+    r = subprocess.run(["node", "-e", js, INDEX.as_uri(), str(xlsx), str(docx)], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)
+    for g, f in zip(got, (xlsx, docx)):
+        py = import_sources([f], "", "auto", "lwall")
+        assert "Failed to fetch" not in g["text"] and "직접 인식" in g["text"]
+        assert g["kind"] == py["kind"] and g["params"] == {k: v["value"] for k, v in py["params"].items()}
+    assert got[0]["kind"] == "uflume" and got[1]["params"]["W_in"] == 1.5
