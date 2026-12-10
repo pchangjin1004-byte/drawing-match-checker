@@ -13,11 +13,11 @@ from ezdxf.enums import TextEntityAlignment
 
 from ..standards import Profile, bar_display, fmt_len, format_rebar_dim
 from .layout import LabelLayout
-from .rebar import END_COVER, bars_for, section_loops, section_outline
+from .rebar import END_COVER, bars_for, cfwall_counterfort, section_loops, section_outline
 
 KIND_TITLE = {"lwall": "L형 옹벽 일반도", "uflume": "U형 수로 일반도", "pcbox": "PC 박스 일반도",
               "vwall": "직벽식 옹벽 일반도", "cpole": "전철주 기초 일반도", "walkway": "안전점검로 일반도",
-              "platform": "승강장 기초 일반도"}
+              "platform": "승강장 기초 일반도", "cfwall": "2부벽식 옹벽 일반도"}
 
 
 STANDARD_SCALES = [10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 150, 200]
@@ -227,14 +227,20 @@ class Drafter:
             text = f"{a_}\\X={b_}"
             kw["text"] = text
             tw0 = self.paper(max(len(a_), len(b_) + 1) * d["text_height"] * 0.85)
-        if span < tw0 + self.paper(1.5):
+        low_taken = any(abs(h - lo) < 1e-6 or (l < lo < h) for l, h in spans) or self._short_side.get(key) == lo
+        # 낮은 쪽 이웃이 있고 문자가 구간 안에 겨우 들어가면 가운데 그대로 (높은 쪽 이웃 문자와 겹침 방지)
+        fits = low_taken and span >= tw0 + self.paper(0.3)
+        raised = 0.0
+        if span < tw0 + self.paper(1.5) and not fits:
             # 짧은 숫자: 보조선 바깥 중 이웃 치수가 없는 쪽으로 (체인은 낮은 쪽부터 그리므로 낮은 쪽이 차 있으면 높은 쪽)
-            low_taken = any(abs(h - lo) < 1e-6 or (l < lo < h) for l, h in spans) or self._short_side.get(key) == lo
-            side = "high" if low_taken else "low"
-            c = (lo - tw0 * 0.6 - self.paper(0.5)) if side == "low" else (hi + tw0 * 0.6 + self.paper(0.5))
-            if side == "high":
-                self._short_side[key] = hi       # 다음 치수의 낮은 쪽 자리를 차지
             th = self.paper(d["text_height"] * 0.5 + d["text_gap"])
+            if low_taken:
+                # 낮은 쪽은 이웃 치수 — 높은 쪽 이웃 문자와도 겹치지 않게 구간 가운데에서 한 단 올려 쓴다
+                c = (lo + hi) / 2
+                raised = self.paper(d["text_height"] * 1.15)
+                th += raised
+            else:
+                c = lo - tw0 * 0.6 - self.paper(0.5)
             kw["location"] = (base - th, c) if vertical else (c, base + th)
             kw["override"] = {"dimtmove": 2}
         spans.append((lo, hi))
@@ -255,14 +261,14 @@ class Drafter:
             a, b = sorted((p1[1], p2[1]))
             if b - a < tw + self.paper(2):           # 문자가 치수보조선 밖으로 나가는 짧은 치수
                 a, b = a - tw, b + tw
-            self.dim_boxes.append((base - th, a, base + pad, b))
+            self.dim_boxes.append((base - th - raised, a, base + pad, b))
             for p in (p1, p2):
                 self.ext_segs.append((p[0], p[1], base + (exe if base > p[0] else -exe), p[1]))
         else:
             a, b = sorted((p1[0], p2[0]))
             if b - a < tw + self.paper(2):
                 a, b = a - tw, b + tw
-            self.dim_boxes.append((a, base - pad, b, base + th))
+            self.dim_boxes.append((a, base - pad, b, base + th + raised))
             for p in (p1, p2):
                 self.ext_segs.append((p[0], p[1], p[0], base + (exe if base > p[1] else -exe)))
         return dim
@@ -615,7 +621,7 @@ class Drafter:
             return None
         groups: dict = {}
         for b in bars:
-            if b["kind"] != "main" or b.get("count", 0) < 2:
+            if b["kind"] != "main" or b.get("count", 0) < 2 or b.get("strip") is False:
                 continue
             groups.setdefault((b["spacing"], b["count"], self.bar_text(b["bar"])), []).append(b["mark"])
         if not groups:
@@ -862,6 +868,31 @@ def drawing_spec(result: dict) -> dict:
             texts = {0: h["length"]}    # 줄여 그린 파일 — 치수 문자는 실제 길이
             dims.append(("h", [0, h["edge"], B - h["edge"], B], Ht, 0, False))
         dims += [("h", [0, B], Ht, 1, False), ("v", ys, 0, 0, True, texts), ("v", [0, Ht], 0, 1, True)]
+    elif t == "cfwall":
+        H, B, D, tw = g["H"], g["B"], g["D"], g["t"]
+        kx, kt, kh = g["key_x"], g["key_t"], g["key_h"]
+        cf_top, cf_end = cfwall_counterfort(g)
+        lines.append(([cf_top, cf_end], "OUTLINE", False))          # 부벽 (단면 너머로 보이는 선)
+        x0 = tw + g["cap_w"]
+        n, hs = g["slope_n"], g["slope_h"]
+        gl = [(tw, H), (x0, H)]
+        x_end = B + 300
+        if n > 0:
+            xs = min(x0 + hs * n, x_end)
+            gl.append((xs, H + (xs - x0) / n))
+            if xs < x_end:
+                gl.append((x_end, H + hs))
+        else:
+            gl.append((x_end, H))
+        lines.append((gl, "HATCH", False))
+        lines.append(([(-300, 0), (0, 0)], "HATCH", False))
+        y_low = -kh if kh > 0 else 0
+        xs = {0.0, tw, cf_end[0], B} | ({kx, kx + kt} if kh > 0 else set())
+        bottom = sorted(x for x in xs if 0 <= x <= B)
+        dims += [("h", bottom, y_low, 0, True), ("h", [0, B], y_low, 1, True),
+                 ("h", [0, tw, x0], H, 0, False),
+                 ("v", [y_low, 0, D, H] if kh > 0 else [0, D, H], 0, 0, True), ("v", [0, H], 0, 1, True),
+                 ("v", [D, cf_top[1]], B, 0, False)]
     elif t == "walkway":
         bt, bh, Lc, tr, tt, z = g["back_t"], g["back_h"], g["Lc"], g["t_root"], g["t_tip"], g["anchor_z"]
         lines.append(([(0, -300), (-350, -300), (-350, bh + 300), (0, bh + 300)], "HATCH", False))
@@ -952,7 +983,12 @@ def generate_drawing(result: dict, path: str | Path, profile: Profile | None = N
         # 길이방향 철근 간격 줄(단면 아래)이 시트 폭(165mm)에 들어가는 최소 축척
         min_s = g["length"] / 165 if profile.rules.get("rebar", {}).get("length_dims", True) else 1.0
         zone = float(dr0.get("label_zone", 0) or 0)
-        scale = pick_scale(*_extent(g), box=(max(80.0, 225.0 - 2 * (band + zone)), max(80.0, 195.0 - 2 * band)),
+        # 길이방향 철근 줄이 2줄을 넘으면 그만큼 단면 높이 여유를 줄인다 (아래쪽 제목과 겹침 방지)
+        n_strip = len({(b["spacing"], b["count"], b["bar"]) for b in bars_for(result)
+                       if b["kind"] == "main" and b.get("count", 0) >= 2 and b.get("strip") is not False})
+        extra = max(n_strip - 2, 0) * dr0["row_spacing"]
+        scale = pick_scale(*_extent(g), box=(max(80.0, 225.0 - 2 * (band + zone)),
+                                             max(80.0, 195.0 - 2 * band - extra)),
                            free=bool(profile.rules.get("scale_free", True)),
                            step=int(profile.rules.get("scale_step", 1) or 1), min_scale=min_s)
     dr = Drafter(profile, scale)

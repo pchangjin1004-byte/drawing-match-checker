@@ -207,7 +207,10 @@ NONNEG_FIELDS = {
     "toe", "c", "cb", "q", "hw", "kh", "beta", "q_seismic_ratio", "w_pave", "haunch", "impact",
     "M0", "H0", "V0", "wind", "top_proj", "passive_ratio", "panel_embed", "hp_head_depth", "hp_gwl_depth",
     "w_finish", "rail_h", "Hc", "P_live",
+    "slope_n", "slope_h", "key_h", "key_x", "cap_w", "cap_h1", "cap_h2", "pc_len",
 }
+# -1 = 자동 (예: 가상배면 벽면마찰각 δ = 지표 경사각 β)
+AUTO_FIELDS = {"delta_n", "delta_e"}
 FIELD_NAMES_KO = {
     "H": "높이 H", "B": "폭 B", "D": "두께/근입 D", "t_top": "벽체 상단 두께", "t_bot": "벽체 하단 두께",
     "fck": "콘크리트 fck", "fy": "철근 fy", "phi": "내부마찰각 φ", "beta": "배면 경사 β", "length": "PC 1개 길이",
@@ -228,6 +231,9 @@ def validate_input(inp, checks: list[tuple[bool, str]] | None = None) -> None:
             continue
         if not math.isfinite(v):
             errs.append(f"{FIELD_NAMES_KO.get(f.name, f.name)}: 숫자가 아님")
+        elif f.name in AUTO_FIELDS:
+            if v < 0 and v != -1:
+                errs.append(f"{f.name} = {v}: 0 이상 또는 -1(자동)")
         elif f.name in NONNEG_FIELDS:
             if v < 0:
                 errs.append(f"{FIELD_NAMES_KO.get(f.name, f.name)} = {v}: 0 이상이어야 함")

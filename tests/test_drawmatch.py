@@ -534,3 +534,264 @@ def test_rebar_chain_text_is_exact_and_split_when_short(tmp_path):
     texts = [e.dxf.text for e in dr.msp.query("DIMENSION")]
     assert texts == ["2@150\\X=300", "8@250=2.000"]
     assert check_compliance(tmp_path / "platform.dxf")["rate"] == 100.0
+
+
+OLD_CALC = """L형 옹벽 구조계산서 (도로)
+H(mm)\tt1(mm)\tt2(mm)\tD(mm)\t앞굽(mm)
+4500\t300\t450\t500\t0
+뒷굽 길이\t1,500\tmm
+벽체 주철근\tH22@250
+뒷굽 주철근 D19@200 , 배력철근 D13@250
+허용지지력 qa = 250 kN/m2
+전도 안전율\t1.65\t>2.0\tN.G
+벽 기준 높이 3.9 m"""
+
+
+def test_import_table_rebar_heel_and_dimension_check(tmp_path, monkeypatch):
+    """표(머리글+값 줄)·철근 표기(H→D)·뒷굽→저판 폭 유도, 전체 치수 정합성, 기존 N.G 줄 인식."""
+    monkeypatch.setenv("DRAWMATCH_WORKSPACE", str(tmp_path))
+    r = extract(rows_from_text(OLD_CALC))
+    p = {k: v["value"] for k, v in r["params"].items()}
+    assert (p["H"], p["t_top"], p["t_bot"], p["D"], p["toe"]) == (4.5, 0.3, 0.45, 0.5, 0.0)
+    assert (p["stem_bar"], p["stem_spacing"], p["heel_bar"], p["dist_spacing"]) == ("D22", 250, "D19", 250)
+    assert p["B"] == pytest.approx(1.95) and r["params"]["B"]["confidence"] == "derived"
+    assert r["dims"]["ok"] and r["dims"]["found"] >= 6 and r["dims"]["derived"] == ["B"]
+    assert len(r["ng_rows"]) == 1 and any(u["label"].startswith("벽 기준 높이") for u in r["unmatched"])
+    # 저판 폭이 따로 적혀 있는데 앞굽+벽체+뒷굽과 다르면 불일치로 잡는다
+    bad = extract(rows_from_text(OLD_CALC + "\n저판 폭 B = 2.5 m"))
+    assert not bad["dims"]["ok"] and any("≠" in c["detail"] for c in bad["dims"]["checks"])
+
+
+def test_import_learns_user_label(tmp_path, monkeypatch):
+    from drawmatch.importer import learn_alias
+    monkeypatch.setenv("DRAWMATCH_WORKSPACE", str(tmp_path))
+    assert "H" not in extract(rows_from_text("L형 옹벽\n벽 기준 높이 3.9 m"))["params"]
+    learn_alias("벽 기준 높이", "H", "lwall")
+    r = extract(rows_from_text("L형 옹벽\n벽 기준 높이 4,100 mm"))
+    assert r["params"]["H"]["value"] == 4.1 and "학습" in r["params"]["H"]["note"]
+    assert "H" not in extract(rows_from_text("U형 수로\n벽 기준 높이 3.9 m"))["params"]   # 다른 형식엔 적용 안 함
+
+
+def test_auto_revise_fixes_stability_then_section():
+    from drawmatch.revise import auto_revise
+    from drawmatch.calc.calc_meta import site_keys
+    p = {"H": 4.5, "B": 2.0, "stem_spacing": 300, "heel_bar": "D13"}
+    r = auto_revise("lwall", p)
+    assert not r["ok_before"] and r["ok_after"] and r["count_ng_after"] == 0
+    ch = {c["key"]: c for c in r["changes"]}
+    assert ch["B"]["after"] > 2.0                                        # 안정: 저판 폭 증가
+    assert {"stem_bar", "stem_spacing"} & set(ch)                       # 단면: 벽체 철근 보강
+    phases = [s["phase"] for s in r["steps"]]
+    assert phases == sorted(phases, key=lambda x: x.startswith("4"))    # 3.안정 → 4.단면 순서
+    assert all(r["params_after"][k] == r["params_before"][k] for k in site_keys("lwall"))
+    assert auto_revise("lwall", {})["revised"] is False                 # O.K면 그대로
+
+
+def test_auto_revise_keeps_site_values_and_reports_unresolved():
+    from drawmatch.revise import auto_revise
+    r = auto_revise("vwall", {"H": 4.5, "De": 4.0})
+    assert r["params_after"]["De"] == 4.0                               # 근입깊이는 현장값 — 안 바꿈
+    assert r["unresolved"] and "현장값" in r["unresolved"][0]["reason"]
+    assert any(c["check"] for c in r["changes"])                        # 파일 규격·간격 변경은 확인 표시
+
+
+def test_run_project_auto_fix_writes_revised_set(tmp_path):
+    import openpyxl
+    s = run_project("lwall", {"H": 4.5, "B": 2.0, "stem_spacing": 300}, tmp_path, preview=False, auto_fix=True)
+    f = s["files"]
+    assert s["calc"]["summary"]["ok"] and s["revision"]["revised"]
+    assert f["calc_xlsx"].endswith("_수정본.xlsx") and f["calc_xlsx_original"].endswith("_원본.xlsx")
+    assert f["dxf"].endswith("_수정본.dxf") and f["boq_xlsx"].endswith("_수정본.xlsx")
+    wb = openpyxl.load_workbook(tmp_path / f["calc_xlsx"])
+    assert "수정내역" in wb.sheetnames and "수정본" in str(wb["표지"]["B4"].value)
+    assert s["match"]["rate"] == 100.0                                  # 수정본 도면·계산서 일치
+    ok = run_project("lwall", {}, tmp_path / "ok", preview=False, auto_fix=True)
+    assert ok["revision"] is None and not ok["files"]["calc_xlsx_original"]
+
+
+def test_api_auto_fix_and_learn(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from drawmatch.web.app import app
+    monkeypatch.setenv("DRAWMATCH_WORKSPACE", str(tmp_path))
+    c = TestClient(app)
+    s = c.post("/api/run", json={"kind": "lwall", "params": {"H": 4.5, "B": 2.0}, "auto_fix": True}).json()
+    assert s["revision"]["revised"] and s["calc"]["summary"]["ok"]
+    assert c.post("/api/import/learn", json={"label": "벽 기준 높이", "key": "H", "kind": "lwall"}).status_code == 200
+    assert c.post("/api/import/learn", json={"label": "x", "key": "없는키", "kind": "lwall"}).status_code == 400
+    r = c.post("/api/import", data={"text": OLD_CALC, "kind": "auto"}).json()
+    assert r["params"]["H"]["value"] == 4.5 and r["dims"]["derived"] == ["B"]
+
+
+COUNTERFORT_ROWS = """1. 설 계 조 건
+2부벽식 프리캐스트 옹벽
+옹벽높이(H) = | 6.000 | m, 기 초 폭(B) = | 5.000 | m, 옹벽연장(L) = | 2.000 | m
+배면높이 = | 3.000 | m, 배면경사 = 1 : | 1.5
+1) 콘크리트 단위중량 (Υc) | : | 24.500 | kN/m³
+2) 뒷채움 흙의 내부마찰각 (1) | : | 35.0 | °
+1) 뒷채움 흙의 단위중량 (Υt1) | : | 20.000 | kN/m³
+6) 기초지반의 마찰계수 (tanφB) | 0.431 | (흙과 콘크리트)
+7) 기초지반의 점착력 (C) | : | 0.000
+1) 과재 사하중(qd) | : | 0.000 | KN/㎡
+2) 과재 활하중(ql) | : | 13.000 | KN/㎡
+q 1: | 0.000 | KN/㎡ 부벽두께 : | 0.300 | m
+q 2: 13.000 | KN/㎡ 부벽간격 : | 1.000 | m
+0.150 | 1.300 | 3.550
+1.700 (PC 구간) | 3.300 | (현타 구간)
+구 분 | D | H | L | E
+COMB1 | 1.2 | 1.6 | 1.6
+1) 활 동
+안전율 (F.S) = Hu / ΣH | = | 1.388 | < | 1.5 | --- | N.G
+qmax | = | 299.632 | kN/m² ( 앞 굽 )
+qmin | = | 9.140 | kN/m² ( 뒷 굽 )
+qmax = | 299.632 | ≤qa | = | 600.000 | --- | O.K
+과재하중 | 2.340 | 2.190 | 5.125
+5.1 벽 체
+B(mm) | H(mm) | d(mm) | 피복(mm) | Mu(kN.m) | Vu(kN) | Mo(kN.m)
+1000.0 | 150.0 | 100.0 | 50.0 | 9.504 | 47.520 | 5.940
+1 단 | : H | 13 | - | C.T.C 125 | = | 1,013.416
+5.2 기 초
+B(mm) | H(mm) | d(mm) | 피복(mm) | Mu(kN.m) | Vu(kN) | Mo(kN.m)
+1000.0 | 500.0 | 420.0 | 80.0 | 38.486 | 192.430 | 22.865
+1 단 | : H | 16 | - | C.T.C 125 | = | 1,588.456
+1 단 | : H | 25 | - | C.T.C 125 | = | 4,053.656
+5.4 활동방지벽
+B(mm) | H(mm) | d(mm) | 피복(mm) | Mu(KN∙m) | Vu(kN) | Mo(KN∙m)
+1000.0 | 400.0 | 320.0 | 80.0 | 29.899 | 119.595 | 24.411
+1 단 | : H | 16 | - | C.T.C 125 | = | 1,588.456
+5.6 배력철근 산정
+ⅰ.벽체
+Used As | : | H13 - | C.T.C 250 | = | 506.80 | mm²(배면)"""
+
+
+def test_import_counterfort_calc_layout(tmp_path, monkeypatch):
+    """2부벽식 PC 옹벽 계산서 양식: 한 줄 여러 라벨, 띄어 쓴 라벨, 목록 번호 무시, 경사 1:n, 사·활하중 합,
+    단원 제목으로 철근 부위, 단면 제원표 두께·피복, 치수 체인(벽체|부벽|나머지), 참고 치수. 오인식 방지 포함."""
+    monkeypatch.setenv("DRAWMATCH_WORKSPACE", str(tmp_path))
+    r = extract(COUNTERFORT_ROWS.splitlines(), kind="lwall")      # L형으로 직접 지정해도 읽힌다
+    p = {k: v["value"] for k, v in r["params"].items()}
+    assert r["kind"] == "lwall" and r["kind_guess"] == "cfwall"
+    assert (p["H"], p["B"], p["length"]) == (6.0, 5.0, 2.0)
+    assert p["beta"] == pytest.approx(33.69, abs=0.01) and p["phi"] == 35.0 and p["gamma"] == 20.0
+    assert p["mu"] == 0.431 and p["c"] == 0.0 and p["q"] == 13.0 and p["qa"] == 600.0
+    assert (p["t_top"], p["t_bot"], p["toe"], p["D"]) == (0.15, 0.15, 0.0, 0.5)    # D(고정하중) 표·(앞굽) 설명 무시
+    assert (p["cover_exposed"], p["cover_soil"]) == (50.0, 80.0)
+    assert (p["stem_bar"], p["stem_spacing"]) == ("D13", 125.0)
+    assert (p["heel_bar"], p["heel_spacing"]) == ("D25", 125.0)                     # 지배 단면(철근량 큰 쪽)
+    assert (p["dist_bar"], p["dist_spacing"]) == ("D13", 250.0)                     # 배력철근 > 벽체 소제목
+    ref = {x["key"]: x["value"] for x in r["dims"]["reference"]}
+    assert ref == {"__cf_t": 0.3, "__cf_s": 1.0, "__key_t": 0.4, "__cf_len": 1.3, "__pc_len": 1.7,
+                   "__cip_len": 3.3, "__qd": 0.0, "__ql": 13.0}
+    assert r["dims"]["ok"] and r["dims"]["found"] == r["dims"]["total"]
+    assert r["results"]["fs_sl"]["value"] == 1.388 and r["results"]["qmax"]["value"] == 299.632
+    assert "total" not in r["results"] and len(r["ng_rows"]) == 1
+
+
+def test_pdf_lines_merge_offset_values(tmp_path):
+    """값과 라벨의 글자 높이가 조금 달라도 같은 줄로 묶는다 (PDF 계산서)."""
+    import fitz
+    from drawmatch.importer import pdf_lines
+    doc = fitz.open()
+    pg = doc.new_page()
+    pg.insert_text((60, 110), "Height(H) =", fontsize=9)
+    pg.insert_text((150, 109.4), "3.000", fontsize=9.5)
+    pg.insert_text((200, 110), "m", fontsize=9)
+    pg.insert_text((60, 130), "Width(B) =", fontsize=9)
+    assert pdf_lines(pg)[0].replace(" ", "") == "Height(H)=|3.000|m"
+
+
+# ---------------------------------------------------------------- 2부벽식 옹벽 (시행쐐기법)
+from drawmatch.calc.cfwall import CFWallInput, Ground, calc_cfwall, trial_wedge  # noqa: E402
+
+
+def test_trial_wedge_matches_coulomb_and_mononobe():
+    """수평 지표·연직 벽: 시행쐐기 최대값 = 쿨롱 Ka (상시), 모노노베-오카베 KAE (지진시)."""
+    phi, dl = 30.0, 20.0
+    p, d = math.radians(phi), math.radians(dl)
+    ka_c = math.cos(p) ** 2 / (math.cos(d) * (1 + math.sqrt(math.sin(p + d) * math.sin(p) / math.cos(d))) ** 2)
+    gr = Ground(H=5.0, x0=0.0, n=0.0, hs=0.0)
+    w = trial_wedge(gr, 0.0, 0.0, 18.0, 0.0, phi, dl)
+    assert w["K"] == pytest.approx(ka_c, rel=0.005)
+    assert phi < w["alpha"] < 45 + phi / 2                          # δ>0 이면 45+φ/2 보다 완만
+    we = trial_wedge(gr, 0.0, 0.0, 18.0, 0.0, phi, dl, kh=0.15)
+    assert we["K"] == pytest.approx(kae_mononobe(phi, 0.15, 0.0, dl), rel=0.01)
+    # 상재하중은 쐐기 중량에 포함 → 토압 증가
+    assert trial_wedge(gr, 0.0, 0.0, 18.0, 10.0, phi, dl)["P"] > w["P"]
+
+
+def test_cfwall_hand_calc_vs_existing_report():
+    """2부벽식 H3.0 기존 계산서(시행쐐기법) 값과 대조 — 같은 δ를 쓰면 토압·안정 결과가 몇 % 안에서 맞는다."""
+    r = calc_cfwall(CFWallInput(delta_n=24.849, delta_e=28.149))
+    k = r["key_results"]
+    wn, we = k["wedge_normal"], k["wedge_seismic"]
+    assert wn["H"] == pytest.approx(4.4, abs=0.01)                  # 가상배면 높이 H' = 3.0 + 2.1/1.5
+    assert wn["Ph"] == pytest.approx(72.019, rel=0.04) and wn["Pv"] == pytest.approx(33.299, rel=0.04)
+    assert wn["K"] == pytest.approx(0.410, rel=0.04)
+    assert we["Ph"] == pytest.approx(78.602, rel=0.03) and we["Pv"] == pytest.approx(42.011, rel=0.03)
+    sn, se = k["stability_normal"], k["stability_seismic"]
+    assert sn["fs_ot"] == pytest.approx(3.001, rel=0.05) and sn["qmax"] == pytest.approx(147.986, rel=0.03)
+    assert sn["fs_sl_no_key"] == pytest.approx(1.322, rel=0.05) and sn["fs_sl"] == pytest.approx(1.926, rel=0.05)
+    assert se["e"] == pytest.approx(0.604, rel=0.03) and se["fs_ot"] == pytest.approx(1.687, rel=0.03)
+    items = {i["name"]: i["value"] for s in r["sections"] for i in s["items"]}
+    conc = sum(v for n, v in items.items() if n.startswith("자중 "))
+    assert conc == pytest.approx(34.644, rel=0.01)                  # 옹벽 구체 자중 (부벽 ×tc/s)
+    assert r["summary"]["ok"]
+
+
+def test_cfwall_detects_ng():
+    """저판 폭이 좁으면 안정 N.G, 부벽 철근이 모자라면 부벽 휨 N.G, 활동방지벽 없으면 활동 N.G."""
+    r = calc_cfwall(CFWallInput(B=1.6, cf_len=0.5, key_x=0.9))
+    assert any(c["section"] == "안정 검토" for c in r["summary"]["ng"])
+    r2 = calc_cfwall(CFWallInput(H=6, B=5.0, t_wall=0.15, D=0.5, cf_t=0.3, cf_len=1.3, cf_h=4.25, key_x=2.7,
+                                 cf_bar="D13", cf_n=1))
+    assert any(c["name"].startswith("[부벽] 휨강도") for c in r2["summary"]["ng"])
+    r3 = calc_cfwall(CFWallInput(key_h=0.0))
+    names = [c["name"] for c in r3["summary"]["ng"]]
+    assert "[상시] 활동 안전율" in names
+    with pytest.raises(ValueError, match="부벽 높이"):
+        calc_cfwall(CFWallInput(cf_h=3.0))
+
+
+def test_cfwall_project_drawing_and_boq(tmp_path):
+    """도면 표준 적용률·도면↔계산서 일치 100%, 내역 콘크리트에 부벽 체적 포함, 자동 수정 동작."""
+    s = run_project("cfwall", {}, tmp_path, total_length_m=40, preview=False)
+    assert s["calc"]["summary"]["ok"]
+    assert s["compliance"]["rate"] == 100.0 and s["match"]["rate"] == 100.0
+    g = s["calc"]["geometry"]
+    q = s["quantities"]
+    assert g["n_cf"] == 2
+    assert g["extra_concrete_m3"] == pytest.approx(0.5 * 1.6 * 0.58 * 0.2 * 2)
+    from drawmatch.drawing.rebar import section_area
+    assert q["per_pc"]["concrete_m3"] == pytest.approx(section_area(g) / 1e6 * 2.0 + g["extra_concrete_m3"])
+    marks = {b["mark"]: b for b in q["bars"]}
+    assert marks["C1"]["count"] == 4 and marks["W1"]["bar"] == "D13"      # 부벽 2개 × 2개
+    doc = ezdxf.readfile(tmp_path / s["files"]["dxf"])
+    texts = [e.dxf.text for e in doc.modelspace().query("TEXT")]
+    assert any("2부벽식 옹벽 일반도" in t for t in texts)
+    rv = run_project("cfwall", {"D": 0.25, "base_bar": "D13"}, tmp_path / "fix", total_length_m=10,
+                     preview=False, auto_fix=True)
+    assert rv["revision"]["revised"] and rv["revision"]["ok_after"]
+
+
+def test_import_counterfort_report_as_cfwall(tmp_path, monkeypatch):
+    """부벽식 계산서는 2부벽식 옹벽으로 인식 — 벽체 두께·부벽 치수·배면 경사·자중 표 치수·부벽 철근 개수."""
+    monkeypatch.setenv("DRAWMATCH_WORKSPACE", str(tmp_path))
+    rows = COUNTERFORT_ROWS.splitlines() + [
+        "② 4.250 | × 1.300 | × 1/2 x | 0.300 | = | 0.829 | 24.500 | 20.311 | 1.564",
+        "④ 0.250 | × 0.250 | × 1/2 x | 0.700 | = | 0.022 | 24.500 | 0.539 | 0.042",
+        "⑤ (0.500 | + | 0.700) × 1/2 x | 0.150 | = | 0.090 | 24.500 | 2.205 | 0.170",
+        "⑥ 0.400 | × 0.500 | = | 0.200 | 24.500 | 4.900 | 0.377",
+        "2.700 | 0.400 | 1.900",
+        "1 단 | : H | 25 | - | 3 EA | = | 1,520.121 ㎟",
+        "2 단 | : H | 0 | - | EA | = | 0.000 | ㎟"]
+    r = extract(rows)
+    p = {k: v["value"] for k, v in r["params"].items()}
+    assert r["kind"] == "cfwall"
+    assert (p["H"], p["B"], p["t_wall"], p["D"]) == (6.0, 5.0, 0.15, 0.5)
+    assert (p["cf_t"], p["cf_s"], p["cf_len"], p["cf_h"]) == (0.3, 1.0, 1.3, 4.25)
+    assert (p["key_x"], p["key_t"], p["key_h"], p["haunch"]) == (2.7, 0.4, 0.5, 0.25)
+    assert (p["cap_w"], p["cap_h1"], p["cap_h2"], p["pc_len"]) == (0.15, 0.7, 0.5, 1.7)
+    assert p["slope_n"] == pytest.approx(1.5, abs=0.001) and p["q"] == 13.0
+    assert (p["wall_bar"], p["base_bar"], p["cf_bar"], p["cf_n"]) == ("D13", "D25", "D25", 3)
+    assert "t_top" not in p and "stem_bar" not in p
+    assert r["dims"]["ok"] and r["dims"]["found"] == r["dims"]["total"]
+    calc_cfwall(CFWallInput.from_dict(p))                               # 불러온 값으로 바로 계산 가능

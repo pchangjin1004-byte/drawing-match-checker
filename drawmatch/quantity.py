@@ -48,8 +48,8 @@ def compute_quantities(result: dict, total_length_m: float, prices: dict | None 
         ring = lp + lp[:1]
         perim += sum(math.dist(a, b) for a, b in zip(ring, ring[1:])) / 1000
     bottom = g["B"] / 1000 if g["type"] not in ("vwall", "walkway") else 0.0
-    conc_pc = area * seg_L
-    form_pc = (perim - bottom) * seg_L + 2 * area
+    conc_pc = area * seg_L + g.get("extra_concrete_m3", 0.0)     # 단면에 없는 부재 (부벽 등)
+    form_pc = (perim - bottom) * seg_L + 2 * area + g.get("extra_form_m2", 0.0)
     bars = bars_for(result)
     rebar_pc = sum(b["total_kg"] for b in bars)
     by_dia = defaultdict(float)
@@ -63,7 +63,8 @@ def compute_quantities(result: dict, total_length_m: float, prices: dict | None 
         ("PC 1개 길이", f"{seg_L:.3f} m", ""),
         ("시공 연장" if not point else "시공 개소", f"{total_length_m:.2f} m" if not point else f"{n_pc} 개소", ""),
         ("PC 개수", f"{n_pc} {unit}", "개소 수" if point else f"올림(연장/1개 길이) = ceil({total_length_m}/{seg_L})"),
-        ("콘크리트 (1개)", f"{conc_pc:.4f} m³", "단면적 × 길이"),
+        ("콘크리트 (1개)", f"{conc_pc:.4f} m³", "단면적 × 길이" + (
+            f" + 부벽 {g['extra_concrete_m3']:.4f} m³" if g.get("extra_concrete_m3") else "")),
         ("거푸집 (1개)", f"{form_pc:.4f} m²", "(둘레-저면) × 길이 + 양 단면"),
         ("철근 (1개)", f"{rebar_pc:.2f} kg", "철근상세표 합계 (도면 표와 동일)"),
         ("철근 할증", f"{rebar_loss*100:.1f} %", ""),

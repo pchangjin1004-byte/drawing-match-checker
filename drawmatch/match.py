@@ -97,6 +97,14 @@ def expected_dims(result: dict) -> list[tuple[str, float]]:
         if g.get("helical"):
             out += [("헬리컬파일 길이", g["helical"]["length"]),
                     ("말뚝 열간격", g["B"] - 2 * g["helical"]["edge"])]
+    elif t == "cfwall":
+        out = [("전체 높이 H", g["H"]), ("벽체 높이", g["H"] - g["D"]), ("저판 두께 D", g["D"]),
+               ("저판 폭 B", g["B"]), ("벽체 두께", g["t"]), ("부벽 하단 길이", g["cf_len"]),
+               ("부벽 높이", g["cf_h"])]
+        if g["key_h"] > 0:
+            out += [("활동방지벽 두께", g["key_t"]), ("활동방지벽 높이", g["key_h"])]
+        if g["cap_w"] > 0:
+            out.append(("상단보 폭", g["cap_w"]))
     elif t == "walkway":
         out = [("캔틸레버 길이", g["Lc"]), ("부착판 두께", g["back_t"]), ("부착판 높이", g["back_h"]),
                ("고정단 두께", g["t_root"]), ("끝단 두께", g["t_tip"]), ("앵커 간격", g["anchor_z"])]
@@ -117,7 +125,7 @@ def check_drawing_vs_calc(drawing: str | Path, result: dict, quantities: dict | 
     all_text = " ".join(ex["texts"]).replace(" ", "")
     rb = result["rebar"]
     for key, spec in rb.items():
-        if isinstance(spec, dict) and "bar" in spec and key != "dist":
+        if isinstance(spec, dict) and "bar" in spec and "spacing" in spec and key != "dist":
             label = f"{spec['bar']}@{spec['spacing']:.0f}"
             # 표기 방식: '기호 D19@200' 한 줄 또는 원형 기호 + 규격(H19) 라벨과 간격 치수(…@200=…)
             num = re.sub(r"^[A-Z]+", "", spec["bar"])
