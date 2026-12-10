@@ -324,7 +324,7 @@ function buildForm(){
   const groups = {};
   for(const [key,val] of Object.entries(d)){
     if(key==='load_type') continue;
-    const m = META.fields[key] || [key,'','기타',false];
+    const m = fmeta(key) || [key,'','기타',false];
     (groups[m[2]] ||= []).push([key,val,m]);
   }
   $('#calcForm').innerHTML = Object.entries(groups).map(([g,items]) => `<div class="grp"><h4>${g}</h4><div class="fields">${
@@ -597,8 +597,9 @@ async function doImport({files=[], text=''}, kind='auto'){
     renderImport();
   }catch(e){ $('#impResult').innerHTML = `<div class="ng" style="margin-top:10px">${esc(e.message)}</div>`; }
 }
-function fieldLabel(k){ const m = META.fields[k]; return m ? m[0] : k; }
-function fieldUnit(k){ const m = META.fields[k]; return m ? m[1] : ''; }
+function fmeta(k){ return ((META.fields_kind||{})[KIND]||{})[k] || META.fields[k]; }
+function fieldLabel(k){ const m = fmeta(k); return m ? m[0] : k; }
+function fieldUnit(k){ const m = fmeta(k); return m ? m[1] : ''; }
 function renderImport(){
   const r = IMPORT.res, cur = readForm();
   const params = Object.entries(r.params);

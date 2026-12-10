@@ -14,7 +14,7 @@ OK_FILL = PatternFill("solid", fgColor="C6EFCE")
 NG_FILL = PatternFill("solid", fgColor="FFC7CE")
 INPUT_FILL = PatternFill("solid", fgColor="FFF2CC")
 KIND_LABEL = {"lwall": "L형옹벽", "uflume": "U형수로", "pcbox": "PC박스", "vwall": "직벽식옹벽",
-              "cpole": "전철주기초", "walkway": "안전점검로", "platform": "승강장기초"}
+              "cpole": "전철주기초", "walkway": "안전점검로", "platform": "승강장기초", "cfwall": "2부벽식옹벽"}
 
 
 def _header(ws, row: int, cols: list[str], widths: list[int]):

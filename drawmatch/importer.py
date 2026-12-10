@@ -113,7 +113,7 @@ RANGES = {
 }
 # 형식별 내부 키(유도용): 뒷굽 → 저판 폭, 외폭·외고 → 내폭·내고
 _WALL_REF = {"__heel", "__qd", "__ql", "__cf_t", "__cf_s", "__Df"}
-DERIVE_KEYS = {"lwall": _WALL_REF, "platform": _WALL_REF, "uflume": {"__B_out", "__H_out", "__qd", "__ql"},
+DERIVE_KEYS = {"lwall": _WALL_REF, "platform": _WALL_REF, "cfwall": _WALL_REF, "uflume": {"__B_out", "__H_out", "__qd", "__ql"},
                "pcbox": {"__B_out", "__H_out"}, "vwall": {"__qd", "__ql"}}
 REF_LABELS = {"__cf_t": ("부벽 두께", "m"), "__cf_s": ("부벽 간격", "m"), "__Df": ("전면 토피고 Df", "m"),
               "__key_t": ("활동방지벽 두께", "m"), "__key_h": ("활동방지벽 높이", "m"),
@@ -134,6 +134,7 @@ BAR_GROUP_WORDS = {
     "walkway": [("dist", r"배력|분배|온도"), ("main", r"주철근|주근|고정단|상면")],
 }
 BAR_GROUP_WORDS["platform"] = BAR_GROUP_WORDS["lwall"]
+BAR_GROUP_WORDS["cfwall"] = BAR_GROUP_WORDS["lwall"]
 
 
 # ---------------------------------------------------------------- 학습한 라벨 (사용자가 지정한 '라벨 → 입력 키')
@@ -224,7 +225,8 @@ KIND_KEYWORDS = {
     "vwall": [r"직벽", r"H\s*-?\s*PILE", r"엄지\s*말뚝"],
     "pcbox": [r"박스", r"\bBOX\b", r"암거", r"라멘"],
     "uflume": [r"U\s*형", r"수로", r"측구", r"플륨", r"flume"],
-    "lwall": [r"L\s*형", r"역\s*T\s*형", r"캔틸레버식\s*옹벽", r"부벽식?\s*(프리캐스트\s*)?옹벽"],
+    "cfwall": [r"부벽식", r"\d\s*부벽", r"시행\s*(쐐|쇄|쐬)기"],
+    "lwall": [r"L\s*형", r"역\s*T\s*형", r"캔틸레버식\s*옹벽"],
 }
 
 
@@ -501,10 +503,17 @@ def extract(rows: list[str], kind: str | None = None, fallback: str = "lwall") -
     kind = guessed if kind in (None, "", "auto") else kind
     if kind not in CALCULATORS:
         raise ValueError(f"알 수 없는 구조물 형식: {kind}")
+    real_kind = kind
+    if kind == "cfwall":     # 부벽식 옹벽 계산서는 L형과 같은 양식(벽체·저판)으로 읽고 끝에 부벽식 입력으로 바꾼다
+        kind = "lwall"
     Inp, _ = CALCULATORS[kind]
     from dataclasses import asdict
     defaults = asdict(Inp())
     allowed = set(defaults) | {"__total_length"} | DERIVE_KEYS.get(kind, set())
+    key_defaults = dict(defaults)            # 입력 시트 '키 | 값' 행에 쓰는 키
+    if real_kind != kind:
+        key_defaults |= asdict(CALCULATORS[real_kind][0]())
+        allowed |= set(key_defaults)
     aliases = load_aliases()
 
     params: dict[str, dict] = {}
@@ -577,9 +586,9 @@ def extract(rows: list[str], kind: str | None = None, fallback: str = "lwall") -
                                    "value": float(mf.group(1)), "source": row0})
                 continue
         # 1) 이 프로그램 계산서의 '입력' 시트처럼 키가 그대로 적힌 행 (가장 확실) — '키 | 값' 두 칸
-        if len(cells) == 2 and cells[0] in defaults and cells[0] not in ("project", "confirmed"):
+        if len(cells) == 2 and cells[0] in key_defaults and cells[0] not in ("project", "confirmed"):
             key, raw = cells[0], cells[1]
-            d = defaults[key]
+            d = key_defaults[key]
             try:
                 val = (raw.lower() == "true") if isinstance(d, bool) else float(raw) if isinstance(d, (int, float)) else raw
             except ValueError:
@@ -737,6 +746,10 @@ def extract(rows: list[str], kind: str | None = None, fallback: str = "lwall") -
                                   "unit": _unit_after(row, n0.end()), "source": row0})
 
     _apply_sections(kind, params, sect_tables, chains, defaults)
+    if real_kind == "cfwall":
+        params = to_cfwall(params)
+        cfwall_form_dims(rows, params)
+        kind, defaults = real_kind, asdict(CALCULATORS[real_kind][0]())
     load = params.pop("load_type", {}).get("value") or guess_load_type(text)
     total_len = params.pop("__total_length", None)
     dims = check_dimensions(kind, params, defaults)
@@ -749,11 +762,79 @@ def extract(rows: list[str], kind: str | None = None, fallback: str = "lwall") -
             "n_rows": len(rows), "preview": rows[:400]}
 
 
+# ---------------------------------------------------------------- 부벽식 옹벽 키 변환
+CFWALL_MAP = {"stem_bar": "wall_bar", "stem_spacing": "wall_spacing", "heel_bar": "base_bar",
+              "heel_spacing": "base_spacing", "__cf_t": "cf_t", "__cf_s": "cf_s", "__cf_len": "cf_len",
+              "__key_t": "key_t", "__key_h": "key_h", "__pc_len": "pc_len"}
+
+
+def to_cfwall(params: dict) -> dict:
+    """L형 양식으로 읽은 값을 2부벽식 옹벽 입력 키로 바꾼다 (벽체 두께, 부벽 치수, 배면 경사 1:n 등)."""
+    from dataclasses import asdict
+    keys = set(asdict(CALCULATORS["cfwall"][0]()))
+    out: dict = {}
+    for k, v in params.items():
+        k2 = CFWALL_MAP.get(k, k)
+        if k2 in keys or k2.startswith("__") or k2 == "load_type":
+            out.setdefault(k2, v)
+    tw = params.get("t_bot") or params.get("t_top")
+    if tw and "t_wall" not in out:
+        out["t_wall"] = dict(tw, note=(tw.get("note") or "벽체 두께"))
+    b = params.get("beta", {}).get("value")
+    if b and "slope_n" not in out:
+        out["slope_n"] = {"value": round(1 / math.tan(math.radians(b)), 3), "source": params["beta"]["source"],
+                          "confidence": params["beta"].get("confidence", "label"), "note": f"배면 경사 β={b:g}° → 1:n"}
+    return out
+
+
+_N = r"(\d+\.\d+)"
+CFWALL_FORM = [   # 자중 표 행: (정규식, [(그룹, 키, 설명)])
+    (rf"^②\s*{_N}\s*\|\s*×\s*{_N}\s*\|\s*×\s*1/2", [(1, "cf_h", "부벽 높이"), (2, "cf_len", "부벽 하단 길이")]),
+    (rf"^④\s*{_N}\s*\|\s*×\s*{_N}\s*\|\s*×\s*1/2", [(1, "haunch", "헌치")]),
+    (rf"^⑤\s*\(\s*{_N}\s*\|\s*\+\s*\|\s*{_N}\s*\)\s*×\s*1/2\s*[x×]?\s*\|\s*{_N}",
+     [(1, "cap_h2", "상단보 높이(배면 쪽)"), (2, "cap_h1", "상단보 높이(벽체 쪽)"), (3, "cap_w", "상단보 폭")]),
+    (rf"^⑥\s*{_N}\s*\|\s*×\s*{_N}\s*\|\s*=", [(1, "key_t", "활동방지벽 두께"), (2, "key_h", "활동방지벽 높이")]),
+]
+
+
+def cfwall_form_dims(rows: list[str], params: dict) -> None:
+    """2부벽식 옹벽 계산서 자중 표(② 부벽, ④ 헌치, ⑤ 상단보, ⑥ 활동방지벽)와 단면가정 치수 체인에서 치수를 찾는다."""
+    for row in rows:
+        r0 = row.strip()
+        for rx, keys in CFWALL_FORM:
+            m = re.search(rx, r0)
+            if m:
+                for g, k, name in keys:
+                    params.setdefault(k, {"value": float(m.group(g)), "source": r0, "confidence": "label",
+                                          "note": f"자중 표 — {name}"})
+    best = None                                  # 부벽 주철근 '1 단 : H 25 - 3 EA' (개수 표기는 부벽뿐) — 철근량 큰 것
+    for row in rows:
+        m = re.search(r"1\s*단\s*\|?\s*:\s*\|?\s*[HD]\s*\|?\s*(10|13|16|19|22|25|29|32)\s*\|?\s*-\s*\|?\s*(\d+)\s*EA", row)
+        if m:
+            bar, n = f"D{m.group(1)}", int(m.group(2))
+            if best is None or REBAR_AREA[bar] * n > REBAR_AREA[best[0]] * best[1]:
+                best = (bar, n, row.strip())
+    if best and "cf_bar" not in params:
+        params["cf_bar"] = {"value": best[0], "source": best[2], "confidence": "label", "note": "부벽 주철근"}
+        params["cf_n"] = {"value": best[1], "source": best[2], "confidence": "label", "note": "부벽 주철근 개수"}
+    B = params.get("B", {}).get("value")
+    kt = params.get("key_t", {}).get("value")
+    if B and kt and "key_x" not in params:      # 활동방지벽 위치: '앞 | 두께 | 뒤' 합 = B 인 체인
+        for row in rows:
+            nums = [float(x) for x in re.findall(r"\d+\.\d+", row)]
+            if len(nums) == 3 and abs(sum(nums) - B) < 0.005 and abs(nums[1] - kt) < 1e-6 \
+                    and re.fullmatch(r"[\d.\s|]+", row.strip()):
+                params["key_x"] = {"value": nums[0], "source": row.strip(), "confidence": "label",
+                                   "note": "치수 체인 — 활동방지벽 앞 길이"}
+                break
+
+
 # ---------------------------------------------------------------- 전체 치수 확인
 def check_dimensions(kind: str, params: dict, defaults: dict) -> dict:
     """찾은 치수로 빠진 치수를 유도하고(뒷굽→저판 폭, 외폭→내폭 …) 서로 맞는지 확인한다.
     반환: rows(형상·철근 항목별 찾음/유도/못 찾음), checks(정합성), derived(유도한 키)."""
-    from .calc.calc_meta import FIELD_META
+    from .calc.calc_meta import field_meta
+    FIELD_META = field_meta(kind)
     val = lambda k: params[k]["value"] if k in params else defaults.get(k)
     found = lambda k: k in params
     checks, derived = [], []
@@ -788,6 +869,20 @@ def check_dimensions(kind: str, params: dict, defaults: dict) -> dict:
         heel = val("B") - val("toe") - val("t_bot")
         cond("뒷굽 길이 > 0 (B - 앞굽 - 벽체 하단)", heel > 0, f"뒷굽 = {heel:g} m")
         cond("벽체 상단 두께 ≤ 하단 두께", val("t_top") <= val("t_bot"), f"{val('t_top'):g} ≤ {val('t_bot'):g}")
+        cond("저판 두께 D < 전체 높이 H", val("D") < val("H"), f"{val('D'):g} < {val('H'):g}")
+    elif kind == "cfwall":
+        if found("__heel"):
+            hb = val("t_wall") + params["__heel"]["value"]
+            if not found("B"):
+                derive("B", hb, "저판 폭 B = 벽체 두께 + 뒷굽", ["t_wall"])
+            else:
+                same("저판 폭 B = 벽체 두께 + 뒷굽", val("B"), hb)
+        cond("벽체 두께 + 부벽 하단 길이 ≤ 저판 폭 B", val("t_wall") + val("cf_len") <= val("B") + 1e-9,
+             f"{val('t_wall'):g} + {val('cf_len'):g} ≤ {val('B'):g}")
+        cond("부벽 높이 ≤ 벽체 높이 (H-D)", val("cf_h") <= val("H") - val("D") + 1e-9,
+             f"{val('cf_h'):g} ≤ {val('H') - val('D'):g}")
+        cond("활동방지벽이 저판 안", val("key_h") <= 0 or val("key_x") + val("key_t") <= val("B") + 1e-9,
+             f"{val('key_x'):g} + {val('key_t'):g} ≤ {val('B'):g}")
         cond("저판 두께 D < 전체 높이 H", val("D") < val("H"), f"{val('D'):g} < {val('H'):g}")
     elif kind == "uflume":
         if found("__B_out"):

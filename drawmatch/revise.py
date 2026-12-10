@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import asdict
 
 from .calc import CALCULATORS
-from .calc.calc_meta import FIELD_META, site_keys
+from .calc.calc_meta import field_meta, site_keys
 from .calc.common import REBAR
 from .calc.piles import H_PILES
 
@@ -26,6 +26,7 @@ BAR_GROUPS = {
     "lwall": ["stem", "heel", "toe", "dist"], "platform": ["stem", "heel", "toe", "dist"],
     "uflume": ["wall", "slab", "slab_top", "dist"], "pcbox": ["out", "in", "dist"],
     "vwall": ["panel", "dist"], "cpole": ["main", "dist"], "walkway": ["main", "dist"],
+    "cfwall": ["wall", "base", "slab", "key", "dist"],
 }
 # 형식별 형상 조정: (키, 증분, 한계, 비용, 조건) — 조건은 입력 dict를 받아 이 조정을 쓸지 정한다
 GEOM_MOVES = {
@@ -42,6 +43,9 @@ GEOM_MOVES = {
               ("hp_count", 1, 8, 4.0, lambda p: p.get("use_helical")),
               ("hp_length", 0.5, 15.0, 3.0, lambda p: p.get("use_helical"))],
     "walkway": [("n_anchor", 2, 12, 2.0, None), ("t_root", 0.025, 0.5, 3.0, None)],
+    "cfwall": [("B", 0.1, 12.0, 4.0, None), ("D", 0.05, 1.2, 3.0, None), ("t_wall", 0.03, 0.4, 3.0, None),
+               ("key_h", 0.1, 1.5, 2.5, lambda p: p.get("key_h", 0) > 0), ("cf_t", 0.05, 0.6, 3.0, None),
+               ("cf_n", 1, 6, 1.5, None)],
 }
 MAX_STEPS = 80
 PILE_KEYS = {"pile", "spacing", "hp_count", "hp_per_row", "hp_length"}
@@ -201,7 +205,7 @@ def auto_revise(kind: str, params: dict, max_steps: int = MAX_STEPS) -> dict:
             if best is None:
                 break
             _, key, nv, q, rq = best
-            steps.append({"phase": title, "key": key, "label": FIELD_META.get(key, (key,))[0],
+            steps.append({"phase": title, "key": key, "label": field_meta(kind).get(key, (key,))[0],
                           "before": p[key], "after": nv, "ng_left": rq["summary"]["count_ng"]})
             p, r = q, rq
             n += 1
@@ -210,7 +214,7 @@ def auto_revise(kind: str, params: dict, max_steps: int = MAX_STEPS) -> dict:
     changes = []
     for k in p0:
         if p0[k] != p[k]:
-            meta = FIELD_META.get(k, (k, ""))
+            meta = field_meta(kind).get(k, (k, ""))
             changes.append({"key": k, "label": meta[0], "unit": meta[1], "before": p0[k], "after": p[k],
                             "check": "파일 조건 — 현장·시공성 확인" if k in PILE_KEYS else ""})
     ng_after = _ng(r)

@@ -60,6 +60,8 @@ def section_loops(g: dict) -> list[tuple[list[tuple[float, float]], bool]]:
         H, B, D, toe, t1, t2 = g["H"], g["B"], g["D"], g["toe"], g["t_top"], g["t_bot"]
         xb = toe + t2
         return [(_clean([(0, 0), (B, 0), (B, D), (xb, D), (xb, H), (xb - t1, H), (toe, D), (0, D)]), False)]
+    if t == "cfwall":
+        return [(_clean(cfwall_outline(g)), False)]
     if t == "uflume":
         B, H, tw, tb = g["B"], g["H"], g["tw"], g["tb"]
         return [(_clean([(0, 0), (B, 0), (B, H), (B - tw, H), (B - tw, tb), (tw, tb), (tw, H), (0, H)]), False)]
@@ -92,6 +94,78 @@ def section_area(g: dict) -> float:
 
 def polygon_area(pts) -> float:
     return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1]))) / 2
+
+
+def cfwall_outline(g: dict) -> list[tuple[float, float]]:
+    """2부벽식 옹벽 일반구간(부벽 사이) 단면: 저판·활동방지벽·벽체·헌치·상단보. 부벽은 작도선으로 따로."""
+    H, B, D, t = g["H"], g["B"], g["D"], g["t"]
+    h, w, h1, h2 = g["haunch"], g["cap_w"], g["cap_h1"], g["cap_h2"]
+    pts = [(0, 0)]
+    if g["key_h"] > 0:
+        kx, kt, kh = g["key_x"], g["key_t"], g["key_h"]
+        pts += [(kx, 0), (kx, -kh), (kx + kt, -kh), (kx + kt, 0)]
+    pts += [(B, 0), (B, D)]
+    pts += [(t + h, D), (t, D + h)] if h > 0 else [(t, D)]
+    pts += [(t, H - h1), (t + w, H - h2), (t + w, H)] if w > 0 and h1 > 0 else [(t, H)]
+    pts.append((0, H))
+    return pts
+
+
+def cfwall_counterfort(g: dict) -> list[tuple[float, float]]:
+    """부벽 외곽 (벽체 배면·저판 상면에 붙은 삼각형의 빗변)."""
+    return [(g["t"], g["D"] + g["cf_h"]), (g["t"] + g["cf_len"], g["D"])]
+
+
+def cfwall_bars(g: dict, rb: dict) -> list[dict]:
+    H, B, D, t = g["H"], g["B"], g["D"], g["t"]
+    L = g["length"]
+    cs, ce = rb["cover_soil"], rb["cover_exposed"]
+    w_, b_, s_, d_, cf = rb["wall"], rb["base"], rb["slab"], rb["dist"], rb["cf"]
+    dbw, dbb, dbs, dbd = (bar_dia(x["bar"]) for x in (w_, b_, s_, d_))
+    bars: list[dict] = []
+    yt = D - cs - dbb / 2                       # 저판 상면 횡방향 철근
+    yb = cs + dbd / 2                           # 저판 하면 횡방향 철근
+    # V1 벽체 연직철근 (배력) — 저판 하면까지 내려 뒷굽 방향 정착
+    xw = t - ce - dbw / 2                       # 벽체 수평 주철근(점) — 배면 쪽
+    xv = xw - (dbw + dbd) / 2
+    ld = 40 * dbd
+    _mk_main(bars, L, "V1", d_, [(xv, H - ce), (xv, yb + dbd), (min(xv + ld, B - cs), yb + dbd)],
+             "벽체 연직철근 (배력)")
+    # F1 저판 상면 (뒷굽 캔틸레버 주철근) — 양끝 갈고리
+    hook = 12 * dbb
+    _mk_main(bars, L, "F1", b_, [(ce, yt - hook), (ce, yt), (B - cs, yt), (B - cs, yt - hook)], "저판 상면 주철근")
+    # F2 저판 하면 횡방향 (배력)
+    _mk_main(bars, L, "F2", d_, [(ce, yb + 12 * dbd), (ce, yb), (B - cs, yb), (B - cs, yb + 12 * dbd)],
+             "저판 하면 철근")
+    # K1 활동방지벽 U형 철근
+    if g["key_h"] > 0 and rb.get("key"):
+        k = rb["key"]
+        dbk = bar_dia(k["bar"])
+        kx, kt, kh = g["key_x"], g["key_t"], g["key_h"]
+        x1, x2 = kx + cs + dbk / 2, kx + kt - cs - dbk / 2
+        ytop = yt - (dbb + dbk) / 2
+        _mk_main(bars, L, "K1", k, [(x1, ytop), (x1, -kh + cs + dbk / 2), (x2, -kh + cs + dbk / 2), (x2, ytop)],
+                 "활동방지벽 철근")
+    # C1 부벽 인장 주철근 (빗변 평행) — 부벽 1개당 n개 × 부벽 수
+    dbc = bar_dia(cf["bar"])
+    (ax, ay), (bx, by) = cfwall_counterfort(g)
+    Lh = math.dist((ax, ay), (bx, by))
+    o = ce + dbc / 2
+    nx, ny = -(ay - by) / Lh * o, -(bx - ax) / Lh * o      # 빗변 안쪽(벽체·저판 쪽) 법선
+    a2, b2 = (ax + nx, ay + ny), (bx + nx, by + ny)
+    ybot = yb + dbd + dbc / 2
+    pts = [(a2[0], min(a2[1] + 40 * dbc, H - ce)), a2, b2, (b2[0], ybot), (min(b2[0] + 40 * dbc, B - cs), ybot)]
+    bars.append({"mark": "C1", "bar": cf["bar"], "kind": "main", "desc": f"부벽 주철근 ({cf['n']}개/부벽)",
+                 "points": pts, "length": _plen(pts), "count": cf["n"] * cf["n_cf"], "spacing": g["cf_s"],
+                 "db": dbc, "label": True, "strip": False})
+    # 점(길이방향) 철근
+    _mk_dots(bars, L, "W1", w_, _dots_along([(xw, D), (xw, H)], w_["spacing"], 0.0), "벽체 수평 주철근")
+    off = (dbb + dbs) / 2
+    _mk_dots(bars, L, "S1", s_, _dots_along([(ce, yt), (B - cs, yt)], s_["spacing"], -off), "저판 상면 길이방향 주철근")
+    off2 = (dbd + dbs) / 2
+    _mk_dots(bars, L, "S2", s_, _dots_along([(ce, yb), (B - cs, yb)], s_["spacing"], off2),
+             "저판 하면 길이방향 주철근", label=False)
+    return bars
 
 
 def lwall_bars(g: dict, rb: dict) -> list[dict]:
@@ -280,7 +354,7 @@ def walkway_bars(g: dict, rb: dict) -> list[dict]:
 def bars_for(result: dict) -> list[dict]:
     g, rb = result["geometry"], result["rebar"]
     fn = {"lwall": lwall_bars, "platform": lwall_bars, "uflume": uflume_bars, "pcbox": pcbox_bars,
-          "vwall": vwall_bars, "cpole": cpole_bars, "walkway": walkway_bars}[g["type"]]
+          "vwall": vwall_bars, "cpole": cpole_bars, "walkway": walkway_bars, "cfwall": cfwall_bars}[g["type"]]
     bars = fn(g, rb)
     for b in bars:
         b["unit_kg"] = REBAR[b["bar"]][1]

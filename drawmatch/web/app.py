@@ -76,8 +76,8 @@ def meta():
         d.pop("confirmed", None)
         from ..calc.calc_meta import site_keys
         calcs[k] = {"defaults": d, "site_keys": site_keys(k)}
-    from ..calc.calc_meta import CHOICES, KIND_NAMES
-    return {"calculators": calcs, "fields": FIELD_META, "load_factors": LOAD_FACTORS,
+    from ..calc.calc_meta import CHOICES, KIND_FIELD_META, KIND_NAMES
+    return {"calculators": calcs, "fields": FIELD_META, "fields_kind": KIND_FIELD_META, "load_factors": LOAD_FACTORS,
             "choices": CHOICES, "kinds": KIND_NAMES,
             "rebars": list(REBAR), "prices": DEFAULT_PRICES, "ocr": ocr_available(),
             "standard": DEFAULT_STANDARD}

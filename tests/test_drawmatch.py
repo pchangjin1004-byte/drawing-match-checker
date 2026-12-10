@@ -667,9 +667,9 @@ def test_import_counterfort_calc_layout(tmp_path, monkeypatch):
     """2부벽식 PC 옹벽 계산서 양식: 한 줄 여러 라벨, 띄어 쓴 라벨, 목록 번호 무시, 경사 1:n, 사·활하중 합,
     단원 제목으로 철근 부위, 단면 제원표 두께·피복, 치수 체인(벽체|부벽|나머지), 참고 치수. 오인식 방지 포함."""
     monkeypatch.setenv("DRAWMATCH_WORKSPACE", str(tmp_path))
-    r = extract(COUNTERFORT_ROWS.splitlines())
+    r = extract(COUNTERFORT_ROWS.splitlines(), kind="lwall")      # L형으로 직접 지정해도 읽힌다
     p = {k: v["value"] for k, v in r["params"].items()}
-    assert r["kind"] == "lwall"
+    assert r["kind"] == "lwall" and r["kind_guess"] == "cfwall"
     assert (p["H"], p["B"], p["length"]) == (6.0, 5.0, 2.0)
     assert p["beta"] == pytest.approx(33.69, abs=0.01) and p["phi"] == 35.0 and p["gamma"] == 20.0
     assert p["mu"] == 0.431 and p["c"] == 0.0 and p["q"] == 13.0 and p["qa"] == 600.0
@@ -697,3 +697,101 @@ def test_pdf_lines_merge_offset_values(tmp_path):
     pg.insert_text((200, 110), "m", fontsize=9)
     pg.insert_text((60, 130), "Width(B) =", fontsize=9)
     assert pdf_lines(pg)[0].replace(" ", "") == "Height(H)=|3.000|m"
+
+
+# ---------------------------------------------------------------- 2부벽식 옹벽 (시행쐐기법)
+from drawmatch.calc.cfwall import CFWallInput, Ground, calc_cfwall, trial_wedge  # noqa: E402
+
+
+def test_trial_wedge_matches_coulomb_and_mononobe():
+    """수평 지표·연직 벽: 시행쐐기 최대값 = 쿨롱 Ka (상시), 모노노베-오카베 KAE (지진시)."""
+    phi, dl = 30.0, 20.0
+    p, d = math.radians(phi), math.radians(dl)
+    ka_c = math.cos(p) ** 2 / (math.cos(d) * (1 + math.sqrt(math.sin(p + d) * math.sin(p) / math.cos(d))) ** 2)
+    gr = Ground(H=5.0, x0=0.0, n=0.0, hs=0.0)
+    w = trial_wedge(gr, 0.0, 0.0, 18.0, 0.0, phi, dl)
+    assert w["K"] == pytest.approx(ka_c, rel=0.005)
+    assert phi < w["alpha"] < 45 + phi / 2                          # δ>0 이면 45+φ/2 보다 완만
+    we = trial_wedge(gr, 0.0, 0.0, 18.0, 0.0, phi, dl, kh=0.15)
+    assert we["K"] == pytest.approx(kae_mononobe(phi, 0.15, 0.0, dl), rel=0.01)
+    # 상재하중은 쐐기 중량에 포함 → 토압 증가
+    assert trial_wedge(gr, 0.0, 0.0, 18.0, 10.0, phi, dl)["P"] > w["P"]
+
+
+def test_cfwall_hand_calc_vs_existing_report():
+    """2부벽식 H3.0 기존 계산서(시행쐐기법) 값과 대조 — 같은 δ를 쓰면 토압·안정 결과가 몇 % 안에서 맞는다."""
+    r = calc_cfwall(CFWallInput(delta_n=24.849, delta_e=28.149))
+    k = r["key_results"]
+    wn, we = k["wedge_normal"], k["wedge_seismic"]
+    assert wn["H"] == pytest.approx(4.4, abs=0.01)                  # 가상배면 높이 H' = 3.0 + 2.1/1.5
+    assert wn["Ph"] == pytest.approx(72.019, rel=0.04) and wn["Pv"] == pytest.approx(33.299, rel=0.04)
+    assert wn["K"] == pytest.approx(0.410, rel=0.04)
+    assert we["Ph"] == pytest.approx(78.602, rel=0.03) and we["Pv"] == pytest.approx(42.011, rel=0.03)
+    sn, se = k["stability_normal"], k["stability_seismic"]
+    assert sn["fs_ot"] == pytest.approx(3.001, rel=0.05) and sn["qmax"] == pytest.approx(147.986, rel=0.03)
+    assert sn["fs_sl_no_key"] == pytest.approx(1.322, rel=0.05) and sn["fs_sl"] == pytest.approx(1.926, rel=0.05)
+    assert se["e"] == pytest.approx(0.604, rel=0.03) and se["fs_ot"] == pytest.approx(1.687, rel=0.03)
+    items = {i["name"]: i["value"] for s in r["sections"] for i in s["items"]}
+    conc = sum(v for n, v in items.items() if n.startswith("자중 "))
+    assert conc == pytest.approx(34.644, rel=0.01)                  # 옹벽 구체 자중 (부벽 ×tc/s)
+    assert r["summary"]["ok"]
+
+
+def test_cfwall_detects_ng():
+    """저판 폭이 좁으면 안정 N.G, 부벽 철근이 모자라면 부벽 휨 N.G, 활동방지벽 없으면 활동 N.G."""
+    r = calc_cfwall(CFWallInput(B=1.6, cf_len=0.5, key_x=0.9))
+    assert any(c["section"] == "안정 검토" for c in r["summary"]["ng"])
+    r2 = calc_cfwall(CFWallInput(H=6, B=5.0, t_wall=0.15, D=0.5, cf_t=0.3, cf_len=1.3, cf_h=4.25, key_x=2.7,
+                                 cf_bar="D13", cf_n=1))
+    assert any(c["name"].startswith("[부벽] 휨강도") for c in r2["summary"]["ng"])
+    r3 = calc_cfwall(CFWallInput(key_h=0.0))
+    names = [c["name"] for c in r3["summary"]["ng"]]
+    assert "[상시] 활동 안전율" in names
+    with pytest.raises(ValueError, match="부벽 높이"):
+        calc_cfwall(CFWallInput(cf_h=3.0))
+
+
+def test_cfwall_project_drawing_and_boq(tmp_path):
+    """도면 표준 적용률·도면↔계산서 일치 100%, 내역 콘크리트에 부벽 체적 포함, 자동 수정 동작."""
+    s = run_project("cfwall", {}, tmp_path, total_length_m=40, preview=False)
+    assert s["calc"]["summary"]["ok"]
+    assert s["compliance"]["rate"] == 100.0 and s["match"]["rate"] == 100.0
+    g = s["calc"]["geometry"]
+    q = s["quantities"]
+    assert g["n_cf"] == 2
+    assert g["extra_concrete_m3"] == pytest.approx(0.5 * 1.6 * 0.58 * 0.2 * 2)
+    from drawmatch.drawing.rebar import section_area
+    assert q["per_pc"]["concrete_m3"] == pytest.approx(section_area(g) / 1e6 * 2.0 + g["extra_concrete_m3"])
+    marks = {b["mark"]: b for b in q["bars"]}
+    assert marks["C1"]["count"] == 4 and marks["W1"]["bar"] == "D13"      # 부벽 2개 × 2개
+    doc = ezdxf.readfile(tmp_path / s["files"]["dxf"])
+    texts = [e.dxf.text for e in doc.modelspace().query("TEXT")]
+    assert any("2부벽식 옹벽 일반도" in t for t in texts)
+    rv = run_project("cfwall", {"D": 0.25, "base_bar": "D13"}, tmp_path / "fix", total_length_m=10,
+                     preview=False, auto_fix=True)
+    assert rv["revision"]["revised"] and rv["revision"]["ok_after"]
+
+
+def test_import_counterfort_report_as_cfwall(tmp_path, monkeypatch):
+    """부벽식 계산서는 2부벽식 옹벽으로 인식 — 벽체 두께·부벽 치수·배면 경사·자중 표 치수·부벽 철근 개수."""
+    monkeypatch.setenv("DRAWMATCH_WORKSPACE", str(tmp_path))
+    rows = COUNTERFORT_ROWS.splitlines() + [
+        "② 4.250 | × 1.300 | × 1/2 x | 0.300 | = | 0.829 | 24.500 | 20.311 | 1.564",
+        "④ 0.250 | × 0.250 | × 1/2 x | 0.700 | = | 0.022 | 24.500 | 0.539 | 0.042",
+        "⑤ (0.500 | + | 0.700) × 1/2 x | 0.150 | = | 0.090 | 24.500 | 2.205 | 0.170",
+        "⑥ 0.400 | × 0.500 | = | 0.200 | 24.500 | 4.900 | 0.377",
+        "2.700 | 0.400 | 1.900",
+        "1 단 | : H | 25 | - | 3 EA | = | 1,520.121 ㎟",
+        "2 단 | : H | 0 | - | EA | = | 0.000 | ㎟"]
+    r = extract(rows)
+    p = {k: v["value"] for k, v in r["params"].items()}
+    assert r["kind"] == "cfwall"
+    assert (p["H"], p["B"], p["t_wall"], p["D"]) == (6.0, 5.0, 0.15, 0.5)
+    assert (p["cf_t"], p["cf_s"], p["cf_len"], p["cf_h"]) == (0.3, 1.0, 1.3, 4.25)
+    assert (p["key_x"], p["key_t"], p["key_h"], p["haunch"]) == (2.7, 0.4, 0.5, 0.25)
+    assert (p["cap_w"], p["cap_h1"], p["cap_h2"], p["pc_len"]) == (0.15, 0.7, 0.5, 1.7)
+    assert p["slope_n"] == pytest.approx(1.5, abs=0.001) and p["q"] == 13.0
+    assert (p["wall_bar"], p["base_bar"], p["cf_bar"], p["cf_n"]) == ("D13", "D25", "D25", 3)
+    assert "t_top" not in p and "stem_bar" not in p
+    assert r["dims"]["ok"] and r["dims"]["found"] == r["dims"]["total"]
+    calc_cfwall(CFWallInput.from_dict(p))                               # 불러온 값으로 바로 계산 가능

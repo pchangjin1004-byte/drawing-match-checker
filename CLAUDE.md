@@ -6,7 +6,7 @@
 ## 명령
 - 설치: `pip install -r requirements.txt` (미리보기 한글 폰트: `apt-get install -y fonts-nanum`)
 - 테스트: `python -m pytest -q` — 변경 후 항상 실행
-- 일괄 실행: `python -m drawmatch run --type lwall|uflume|pcbox|vwall|cpole|walkway|platform --params p.json --length 40 --out workspace/out` (기존 계산서에서: `--from x.xlsx`, N.G 자동 수정: `--auto-fix`)
+- 일괄 실행: `python -m drawmatch run --type lwall|cfwall|uflume|pcbox|vwall|cpole|walkway|platform --params p.json --length 40 --out workspace/out` (기존 계산서에서: `--from x.xlsx`, N.G 자동 수정: `--auto-fix`)
 - 불러오기 확인: `python -m drawmatch import x.xlsx [--learn "라벨=키"] [--save p.json]`
 - 학습: `python -m drawmatch learn samples/*.dxf --instructions-file 지시사항.txt --profile workspace/profile.json`
 - 적용률 검사: `python -m drawmatch check x.dxf --profile workspace/profile.json` (100% 아니면 종료코드 1)
@@ -14,7 +14,7 @@
 - 대시보드: `python -m drawmatch serve --port 8000`
 
 ## 구조
-- `drawmatch/calc/` 구조계산. `common.py`(재료·철근표·하중계수 `LOAD_FACTORS`·판정기준·토압·`design_flexure`), 형식별 `lwall.py` `uflume.py` `pcbox.py` `vwall.py` `cpole.py` `walkway.py` `platform.py`, `frame.py`(골조 강성도법), `piles.py`(H형강표·kh·Chang·헬리컬파일), `calc_meta.py`(대시보드 표시), `report.py`(엑셀). 새 형식은 `calc/__init__.py`의 `CALCULATORS`에 등록
+- `drawmatch/calc/` 구조계산. `common.py`(재료·철근표·하중계수 `LOAD_FACTORS`·판정기준·토압·`design_flexure`), 형식별 `lwall.py` `cfwall.py`(2부벽식, 시행쐐기법 `trial_wedge`) `uflume.py` `pcbox.py` `vwall.py` `cpole.py` `walkway.py` `platform.py`, `frame.py`(골조 강성도법), `piles.py`(H형강표·kh·Chang·헬리컬파일), `calc_meta.py`(대시보드 표시, 형식별 이름 `KIND_FIELD_META`), `report.py`(엑셀). 새 형식은 `calc/__init__.py`의 `CALCULATORS`에 등록
 - `drawmatch/drawing/rebar.py` 단면 외곽·철근 배치 — 도면·철근상세표·내역이 **모두 이 데이터를 쓴다** (중복 계산 금지)
 - `drawmatch/drawing/generate.py` DXF 작도 (`drawing_spec` + `draw_generic`로 새 형식 추가), `layout.py` 철근 라벨 자동 배치(지시선↔치수선 비교차), `render.py` PNG 미리보기
 - `drawmatch/standards.py` 기본 작도 표준과 `Profile` (우선순위: 지시사항 > 학습 > 기본표준)
