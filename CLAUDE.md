@@ -21,6 +21,7 @@
 - `drawmatch/importer.py` 기존 계산서·내역서(xlsx·PDF·docx·이미지 OCR·붙여넣은 글)에서 입력값·결과값 인식(`INPUT_PATTERNS`/`RESULT_PATTERNS` 정규식 표, 단위 환산) + `compare_reference`
 - `drawmatch/compliance.py` 표준 적용률, `match.py` 일치검사, `quantity.py` 수량·내역, `project.py` 통합 파이프라인
 - `drawmatch/web/` FastAPI + 단일 `static/index.html`
+  - `index.html`의 `ImportEngine`은 서버 없이 불러오기용 JS 사본이고, 규칙은 `offlineBundle` JSON에 `importer.py`에서 복사된다. `importer.py`·`/api/meta`를 바꾸면 `python -m drawmatch.web.offline` 실행 (안 하면 `test_offline_bundle_in_sync` 실패)
 - `workspace/` 실행 산출물 (git 제외)
 
 ## 규칙

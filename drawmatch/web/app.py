@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse
 
 from ..calc import CALCULATORS
@@ -172,7 +173,8 @@ async def api_import(files: list[UploadFile] = File(default=[]), text: str = For
     folder = UPLOADS / dt.datetime.now().strftime("import-%Y%m%d-%H%M%S-%f")
     paths = [await _save_upload(f, folder) for f in files if f.filename]
     try:
-        return import_sources(paths, text, kind, fallback)
+        # PDF·OCR은 오래 걸릴 수 있어 별도 스레드에서 — 그동안 다른 요청(화면)이 멈추지 않게
+        return await run_in_threadpool(import_sources, paths, text, kind, fallback)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:  # 손상 파일 등
