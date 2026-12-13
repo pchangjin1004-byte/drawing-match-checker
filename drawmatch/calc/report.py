@@ -14,7 +14,7 @@ OK_FILL = PatternFill("solid", fgColor="C6EFCE")
 NG_FILL = PatternFill("solid", fgColor="FFC7CE")
 INPUT_FILL = PatternFill("solid", fgColor="FFF2CC")
 KIND_LABEL = {"lwall": "L형옹벽", "uflume": "U형수로", "pcbox": "PC박스", "vwall": "직벽식옹벽",
-              "cpole": "전철주기초", "walkway": "안전점검로", "platform": "승강장기초"}
+              "cpole": "전철주기초", "walkway": "안전점검로", "platform": "승강장기초", "cfwall": "2부벽식옹벽"}
 
 
 def _header(ws, row: int, cols: list[str], widths: list[int]):
@@ -27,7 +27,7 @@ def _header(ws, row: int, cols: list[str], widths: list[int]):
         ws.column_dimensions[cell.column_letter].width = w
 
 
-def write_calc_xlsx(result: dict, path: str | Path, author: str = "") -> Path:
+def write_calc_xlsx(result: dict, path: str | Path, author: str = "", revision: dict | None = None) -> Path:
     wb = Workbook()
     ws = wb.active
     ws.title = "표지"
@@ -47,6 +47,10 @@ def write_calc_xlsx(result: dict, path: str | Path, author: str = "") -> Path:
         for j, n in enumerate(result["needs_input"], start=14):
             c = ws.cell(row=j, column=2, value=n)
             c.fill = INPUT_FILL
+    if revision and revision.get("revised"):
+        ws["B4"] = f"수정본 — 자동 수정 {len(revision['changes'])}개 항목 (수정내역 시트 참조)"
+        ws["B4"].font = Font(bold=True, color="0050A0")
+        _revision_sheet(wb, revision)
     ws.column_dimensions["B"].width = 26
     ws.column_dimensions["C"].width = 40
 
@@ -99,3 +103,43 @@ def write_calc_xlsx(result: dict, path: str | Path, author: str = "") -> Path:
     path = Path(path)
     wb.save(path)
     return path
+
+
+def _revision_sheet(wb, rev: dict) -> None:
+    """자동 수정 내역: 변경 항목(전→후), 수정 전·후 N.G, 단계 기록."""
+    ws = wb.create_sheet("수정내역", 1)
+    ws["A1"] = "자동 수정 내역 (3.안정 검토 → 4.단면 검토)"
+    ws["A1"].font = Font(size=14, bold=True)
+    ws["A2"] = f"N.G {rev['count_ng_before']}건 → {rev['count_ng_after']}건"
+    r = 4
+    _header(ws, r, ["변경 항목", "키", "수정 전", "수정 후", "단위", "확인"], [28, 16, 22, 22, 8, 28])
+    for c in rev["changes"]:
+        r += 1
+        for ci, v in enumerate([c["label"], c["key"], c["before"], c["after"], c["unit"], c.get("check", "")], 1):
+            cell = ws.cell(row=r, column=ci, value=v)
+            cell.border = BOX
+            if ci == 4:
+                cell.fill = INPUT_FILL
+    r += 2
+    _header(ws, r, ["수정 전 N.G 항목", "구분", "계산값", "조건", "허용값", "수정 후"], [28, 16, 22, 22, 8, 28])
+    after = {(x["section"], x["name"]) for x in rev["ng_after"]}
+    for x in rev["ng_before"]:
+        r += 1
+        still = (x["section"], x["name"]) in after
+        vals = [x["name"], x["section"], x["value"], x["op"], x["limit"], "N.G (미해결)" if still else "O.K"]
+        for ci, v in enumerate(vals, 1):
+            cell = ws.cell(row=r, column=ci, value=v)
+            cell.border = BOX
+            if ci == 6:
+                cell.fill = NG_FILL if still else OK_FILL
+    for u in rev.get("unresolved", []):
+        r += 1
+        ws.cell(row=r, column=1, value=f"미해결: {u['name']} — {u['reason']}").font = Font(color="C00000")
+    r += 2
+    _header(ws, r, ["단계", "구분", "항목", "전", "후", "남은 N.G"], [28, 16, 22, 22, 8, 28])
+    for i, st in enumerate(rev["steps"], 1):
+        r += 1
+        for ci, v in enumerate([i, st["phase"], st["label"], st["before"], st["after"], st["ng_left"]], 1):
+            ws.cell(row=r, column=ci, value=v).border = BOX
+    r += 2
+    ws.cell(row=r, column=1, value="※ " + rev["note"]).font = Font(italic=True, color="C00000")

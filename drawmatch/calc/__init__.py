@@ -1,3 +1,4 @@
+from .cfwall import CFWallInput, calc_cfwall
 from .cpole import CPoleInput, calc_cpole
 from .lwall import LWallInput, calc_lwall
 from .pcbox import PCBoxInput, calc_pcbox
@@ -14,4 +15,5 @@ CALCULATORS = {
     "cpole": (CPoleInput, calc_cpole),
     "walkway": (WalkwayInput, calc_walkway),
     "platform": (PlatformInput, calc_platform),
+    "cfwall": (CFWallInput, calc_cfwall),
 }
