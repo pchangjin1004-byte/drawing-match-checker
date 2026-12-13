@@ -172,6 +172,12 @@ def learn_alias(label: str, key: str, kind: str | None = None) -> dict:
     path = aliases_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(al, ensure_ascii=False, indent=1), "utf-8")
+    if key:
+        from .lessons import record
+        record(case=f"불러오기 라벨 '{label.strip()}' 인식 못 함", cause="입력 패턴·학습 라벨에 없는 표기",
+               rule=f"'{label.strip()}' → {key}" + (f" ({kind})" if kind else ""),
+               question=f"계산서의 '{label.strip()}'는 어느 입력 키인가?", answer=key,
+               category="불러오기", source="learn_alias")
     return al
 
 

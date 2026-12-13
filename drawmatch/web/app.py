@@ -86,6 +86,13 @@ def meta():
 @app.post("/api/run")
 def api_run(payload: dict = Body(...)):
     kind = payload.get("kind", "lwall")
+    if payload.get("design_input"):                 # 공통 설계 입력 JSON (스타터 양식) — null은 HOLD
+        from ..design_input import from_design_input
+        try:
+            kind, params, _ = from_design_input(payload["design_input"])
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        payload = payload | {"params": params | payload.get("params", {})}
     if kind not in CALCULATORS:
         raise HTTPException(400, "알 수 없는 구조물 형식")
     pid = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
@@ -135,6 +142,22 @@ def api_import_learn(payload: dict = Body(...)):
 @app.get("/api/import/aliases")
 def api_import_aliases():
     return load_aliases()
+
+
+@app.get("/api/lessons")
+def api_lessons(all: bool = False):
+    """오류 사례: 통계·오늘 복습할 사례(all=true면 전체)·재발 연습 결과."""
+    from .. import lessons as L
+    return {"stats": L.stats(), "items": L.load() if all else L.due(), "drill": L.drill()}
+
+
+@app.post("/api/lessons/review")
+def api_lessons_review(payload: dict = Body(...)):
+    from .. import lessons as L
+    try:
+        return L.review(str(payload.get("id", "")), bool(payload.get("ok", True)))
+    except KeyError as e:
+        raise HTTPException(404, str(e))
 
 
 @app.get("/api/projects")

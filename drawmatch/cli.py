@@ -25,6 +25,19 @@ def _imported_params(files: list[str], kind: str) -> tuple[dict, dict]:
 def cmd_run(a):
     from .project import run_project
     params = _load_json(a.params)
+    from .design_input import from_design_input, is_design_input
+    if is_design_input(params):                     # 공통 설계 입력 JSON (스타터 양식)
+        try:
+            kind, params, info = from_design_input(params)
+        except ValueError as e:
+            print(f"[오류] {e}")
+            return 2
+        if a.type and a.type != kind:
+            print(f"[주의] --type {a.type} 대신 설계 입력 type {info['type']} → {kind} 사용")
+        a.type = kind
+        print(f"[설계 입력] {info['type']} → {kind}, 미입력(null) {len(info['null'])}개 HOLD"
+              + (f", 미사용 항목: {', '.join(info['unused'])}" if info["unused"] else ""))
+    a.type = a.type or "lwall"
     if a.from_files:
         imp, r = _imported_params(a.from_files, a.type)
         params = imp | params          # --params로 준 값이 우선
@@ -50,7 +63,48 @@ def cmd_run(a):
     print(f"[내역] {s['quantities']['n_pc']}{s['quantities'].get('unit', '개')}, 합계 {s['quantities']['total']:,.0f} 원 (예시 단가)")
     if s["calc"]["needs_input"]:
         print("[확인 필요 현장값] " + ", ".join(s["calc"]["needs_input"]))
+    g = s.get("gate")
+    if g:
+        print(f"[{g['status']}] {g['stamp']}")
+        for line in g["input_hold"]:
+            print(f"   입력  {line}")
+        print(f"   미구현 검토 {len(g['limitations'])}건, 검증 필요 {len(g['verify'])}건 — 계산서 'HOLD' 시트 참조")
+    dc = s.get("dxf_check")
+    if dc:
+        print(f"[DXF] {dc.get('version')} ({dc.get('codepage')}) 재읽기 감사 " + ("이상 없음" if dc.get("ok") else f"오류 {dc.get('errors')}건")
+              + " — 실제 CAD 열기 확인 필요")
     print("출력:", ", ".join(str(Path(a.out) / f) for f in s["files"].values() if f))
+
+
+def cmd_lessons(a):
+    from . import lessons as L
+    if a.add:
+        x = L.record(case=a.add, rule=a.rule or "", cause=a.cause or "", category=a.category)
+        print(f"[기록] {x['id']} {x['case']}")
+    if a.review:
+        x = L.review(a.review, not a.wrong)
+        print(f"[복습] {x['id']} {'X → 내일 다시' if a.wrong else 'O'} · 다음 복습 {x['next_review']}")
+    if a.drill:
+        res = L.drill()
+        for d in res:
+            print(f"{'O' if d['ok'] else 'X 재발'}  {d['id']:<22} {d['case']}" + ("" if d["ok"] else f"  → {d['wrong']}"))
+        bad = sum(not d["ok"] for d in res)
+        print(f"[연습] 재현 {len(res)}건 중 재발 {bad}건")
+        if bad:
+            return 1
+    if not (a.add or a.review or a.drill):
+        items = L.load() if a.all else L.due()
+        st = L.stats()
+        print(f"[오류 사례] 전체 {st['total']} · 오늘 복습 {st['due']} · 익힘 {st['mastered']}  {st['by_category']}")
+        for x in items:
+            print(f"\n[{x['id']}] ({x['category']}) {x['case']}")
+            print(f"   Q. {x['question']}")
+            if a.answers:
+                print(f"   A. {x['answer']}\n   규칙: {x['rule']}")
+        if items and not a.answers:
+            print("\n답과 규칙 보기: --answers · 결과 기록: --review ID [--wrong]")
+    L.save(L.load())
+    return 0
 
 
 def cmd_import(a):
@@ -124,7 +178,8 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
 
     r = sub.add_parser("run", help="구조계산→도면→내역→검사 일괄 실행")
-    r.add_argument("--type", choices=sorted(__import__("drawmatch.calc", fromlist=["CALCULATORS"]).CALCULATORS), default="lwall")
+    r.add_argument("--type", choices=sorted(__import__("drawmatch.calc", fromlist=["CALCULATORS"]).CALCULATORS), default=None,
+                   help="구조물 형식 (기본 lwall, 설계 입력 JSON이면 그 type)")
     r.add_argument("--params", help="입력값 JSON 파일")
     r.add_argument("--prices", help="단가 JSON 파일")
     r.add_argument("--profile", help="작도 프로파일 JSON")
@@ -134,6 +189,18 @@ def main(argv=None):
     r.add_argument("--from", dest="from_files", nargs="+", help="기존 계산서·내역서 파일에서 입력값 불러오기")
     r.add_argument("--auto-fix", action="store_true", help="N.G면 안정→단면 순서로 자동 수정해 수정본 생성")
     r.set_defaults(fn=cmd_run)
+
+    ls = sub.add_parser("lessons", help="오류 사례 복습(간격 반복)·재발 연습·기록")
+    ls.add_argument("--all", action="store_true", help="복습일과 상관없이 전체 보기")
+    ls.add_argument("--answers", action="store_true", help="답과 규칙도 보기")
+    ls.add_argument("--review", metavar="ID", help="복습 결과 기록 (기본 맞힘)")
+    ls.add_argument("--wrong", action="store_true", help="--review와 함께: 틀림 → 1일 뒤 다시")
+    ls.add_argument("--drill", action="store_true", help="재현 입력으로 실제 코드를 돌려 재발 확인 (재발 시 종료코드 1)")
+    ls.add_argument("--add", metavar="사례", help="새 오류 사례 기록")
+    ls.add_argument("--rule", help="--add와 함께: 앞으로의 규칙")
+    ls.add_argument("--cause", help="--add와 함께: 원인")
+    ls.add_argument("--category", default="기타", help="불러오기/계산/도면/내역/기타")
+    ls.set_defaults(fn=cmd_lessons)
 
     im = sub.add_parser("import", help="기존 계산서·내역서에서 입력값 인식·전체 치수 확인 (라벨 학습)")
     im.add_argument("files", nargs="*")
