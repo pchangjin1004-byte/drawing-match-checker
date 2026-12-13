@@ -27,6 +27,24 @@ def _header(ws, row: int, cols: list[str], widths: list[int]):
         ws.column_dimensions[cell.column_letter].width = w
 
 
+def _hold_sheet(wb, gate: dict) -> None:
+    """HOLD 사유 시트: 입력 HOLD / 미구현 검토 / 검증 필요 — 승인 차단."""
+    ws = wb.create_sheet("HOLD")
+    ws["A1"] = gate["stamp"]
+    ws["A1"].font = Font(size=13, bold=True, color="C00000")
+    ws["A2"] = "승인 출력 차단 — 아래 항목을 기술자가 확인·보완하기 전에는 시공에 사용할 수 없습니다."
+    r = 4
+    for title, items in (("입력 HOLD (미입력·미확인)", gate["input_hold"]), ("미구현 검토", gate["limitations"]),
+                         ("검증 필요", gate["verify"])):
+        ws.cell(row=r, column=1, value=title).font = Font(bold=True)
+        r += 1
+        for t in items or ["없음"]:
+            ws.cell(row=r, column=1, value=f"· {t}")
+            r += 1
+        r += 1
+    ws.column_dimensions["A"].width = 100
+
+
 def write_calc_xlsx(result: dict, path: str | Path, author: str = "", revision: dict | None = None) -> Path:
     wb = Workbook()
     ws = wb.active
@@ -42,6 +60,12 @@ def write_calc_xlsx(result: dict, path: str | Path, author: str = "", revision: 
         ws.cell(row=i, column=2, value=k).font = Font(bold=True)
         ws.cell(row=i, column=3, value=v)
     ws.cell(row=11, column=2, value="※ 본 계산은 참고용 검토이며 최종 책임은 설계자 확인이 필요합니다.").font = Font(italic=True, color="C00000")
+    gate = result.get("gate")
+    if gate:
+        ws.cell(row=10, column=2, value="상태").font = Font(bold=True)
+        c = ws.cell(row=10, column=3, value=gate["stamp"])
+        c.font = Font(bold=True, color="C00000")
+        _hold_sheet(wb, gate)
     if result.get("needs_input"):
         ws.cell(row=13, column=2, value="현장 확인 필요 입력값").font = Font(bold=True)
         for j, n in enumerate(result["needs_input"], start=14):

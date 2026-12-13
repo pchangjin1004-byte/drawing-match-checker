@@ -1,4 +1,4 @@
-"""구조계산 결과 + 작도 프로파일 → DXF 일반도 (R2010, 1:1 mm).
+"""구조계산 결과 + 작도 프로파일 → DXF 일반도 (기본 R2000=AC1015, CAD2002 호환, 1:1 mm).
 
 치수 규칙은 프로파일(지시사항 > 학습 > 기본표준)의 dim.* 값을 DIMSCALE(=축척)과 함께 하나의
 치수 스타일로 정의하고 모든 치수가 그 스타일을 쓴다.
@@ -115,7 +115,12 @@ class Drafter:
         self.profile = profile or Profile()
         self.r = self.profile.rules
         self.scale = float(scale or self.r["scale"])
-        self.doc = ezdxf.new("R2010", setup=True)
+        # CAD2002 호환 AC1015(R2000)가 기본 — 프로파일 dxf_version 으로 바꿀 수 있다
+        self.doc = ezdxf.new(self.r.get("dxf_version", "R2000"), setup=True)
+        if self.doc.dxfversion < "AC1021":
+            # R2000~R2004: 한글을 ANSI_949(cp949)로 저장 — 한글판 CAD2002에서 그대로 열림
+            self.doc.header["$DWGCODEPAGE"] = "ANSI_949"
+            self.doc.encoding = "cp949"
         self.doc.units = ezdxf.units.MM
         self.msp = self.doc.modelspace()
         self.doc.header["$DIMSCALE"] = self.scale
@@ -715,7 +720,20 @@ class Drafter:
     def save(self, path):
         path = Path(path)
         self.doc.saveas(path)
+        self.dxf_check = verify_dxf(path)
         return path
+
+
+def verify_dxf(path) -> dict:
+    """저장한 DXF를 다시 읽어 버전·감사(audit) 오류를 확인한다. 실제 CAD 열기 확인은 별도로 필요."""
+    try:
+        doc = ezdxf.readfile(path)
+        aud = doc.audit()
+        return {"ok": not aud.has_errors, "version": doc.dxfversion, "codepage": doc.header.get("$DWGCODEPAGE"),
+                "errors": len(aud.errors),
+                "fixes": len(aud.fixes), "entities": len(doc.modelspace())}
+    except Exception as e:      # noqa: BLE001 — 읽기 실패 자체를 결과로 남긴다
+        return {"ok": False, "version": None, "errors": 1, "fixes": 0, "entities": 0, "error": str(e)}
 
 
 # ---------------------------------------------------------------- 형식별 작도
@@ -1032,6 +1050,7 @@ def generate_drawing(result: dict, path: str | Path, profile: Profile | None = N
          else f"4. PC 1개 길이 L = {result['geometry']['length']:.0f} mm"),
         "5. 치수 단위: mm",
         f"6. 구조계산 판정: {'O.K' if result['summary']['ok'] else 'N.G 항목 있음 — 계산서 확인'}",
+        "7. HOLD — 예비 도면, 시공 사용 금지 (기술자 검토 전, 계산서 HOLD 시트 참조)",
     ]
     dr.notes(note_lines, tx, dr.paper(sh["height"]) - m - dr.paper(15))
     dr.schedule_table(bars, tx, dr.paper(sh["height"]) - m - dr.paper(75))
@@ -1040,4 +1059,5 @@ def generate_drawing(result: dict, path: str | Path, profile: Profile | None = N
     out = dr.save(path)
     return {"path": str(out), "bars": bars, "scale": dr.scale, "origin": (ox, oy),
             "dimstyle": dr.dimstyle, "rebar_dims": rdims, "length_strip": strip, "labels": labels,
-            "leader_dim_crossings": getattr(dr, "leader_dim_crossings", 0)}
+            "leader_dim_crossings": getattr(dr, "leader_dim_crossings", 0),
+            "dxf_check": getattr(dr, "dxf_check", None)}

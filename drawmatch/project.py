@@ -36,6 +36,8 @@ def run_project(kind: str, params: dict, outdir: str | Path, profile: Profile | 
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     Inp, fn = CALCULATORS[kind]
+    from .gate import evaluate, split_missing
+    params, missing = split_missing(Inp, params)      # 미입력(null)은 HOLD — 기본값으로 예비 계산
     params = apply_profile_to_inputs(params, profile)
     result = fn(Inp.from_dict(params))
     label = KIND_LABEL[kind]
@@ -46,9 +48,12 @@ def run_project(kind: str, params: dict, outdir: str | Path, profile: Profile | 
         from .revise import auto_revise
         revision = auto_revise(kind, params)
         if revision["revised"]:
+            result["gate"] = evaluate(result, missing)
             orig_xlsx = write_calc_xlsx(result, outdir / f"{label}_구조검토서_{lt}_원본.xlsx")
             result = fn(Inp.from_dict(revision["params_after"]))
             suffix = "_수정본"
+        _record_revision(label, revision)
+    result["gate"] = evaluate(result, missing)
 
     calc_xlsx = write_calc_xlsx(result, outdir / f"{label}_구조검토서_{lt}{suffix}.xlsx", revision=revision)
     dxf = outdir / f"{label}_일반도{suffix}.dxf"
@@ -57,6 +62,7 @@ def run_project(kind: str, params: dict, outdir: str | Path, profile: Profile | 
     q = compute_quantities(result, total_length_m, prices)
     boq_xlsx = write_boq_xlsx(q, outdir / f"{label}_내역서{suffix}.xlsx",
                               f"{result['inputs']['project']} — {label} 내역서 (연장 {total_length_m} m)")
+    result["gate"] = evaluate(result, missing, drawing.get("dxf_check"))
     comp = check_compliance(dxf, profile)
     match = check_drawing_vs_calc(dxf, result, q)
 
@@ -67,7 +73,25 @@ def run_project(kind: str, params: dict, outdir: str | Path, profile: Profile | 
         "drawing": {"scale": drawing["scale"], "dimstyle": drawing["dimstyle"]},
         "files": {"calc_xlsx": calc_xlsx.name, "dxf": dxf.name, "png": png.name if png else None,
                   "boq_xlsx": boq_xlsx.name, "calc_xlsx_original": orig_xlsx.name if orig_xlsx else None},
-        "revision": revision,
+        "revision": revision, "gate": result["gate"],
+        "dxf_check": drawing.get("dxf_check"),
     }
     (outdir / "project.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=str), "utf-8")
     return summary
+
+
+def _record_revision(label: str, rev: dict) -> None:
+    """N.G 자동 수정 결과를 오류 사례로 남긴다 (같은 N.G가 또 나오면 '재발'로 복습 대상)."""
+    if not rev.get("ng_before"):
+        return
+    from .lessons import record
+    names = ", ".join(sorted({c["name"] for c in rev["ng_before"]}))
+    fix = ", ".join(f"{c['label']} {c['before']}→{c['after']}" for c in rev["changes"]) or "설계 변수 조정으로 해결 못 함"
+    try:
+        record(case=f"{label}: N.G {names}", cause="입력 단면·안정 조건 부족",
+               rule=f"자동 수정 사례 — {fix}" + (" (미해결 있음: 설계자 검토)" if rev["unresolved"] else ""),
+               question=f"{label}에서 '{names}' N.G면 무엇을 먼저 바꾸나?", answer=fix,
+               category="계산", source="revise")
+    except OSError:
+        pass
+

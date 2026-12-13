@@ -795,3 +795,97 @@ def test_import_counterfort_report_as_cfwall(tmp_path, monkeypatch):
     assert "t_top" not in p and "stem_bar" not in p
     assert r["dims"]["ok"] and r["dims"]["found"] == r["dims"]["total"]
     calc_cfwall(CFWallInput.from_dict(p))                               # 불러온 값으로 바로 계산 가능
+
+
+# ---------------------------------------------------------------- HOLD 게이트 · 설계 입력 · 오류 사례
+STARTER_INPUT = {"project": "IH-DEMO", "revision": "REV00", "type": "H_PILE_PC_WALL",
+                 "geometry": {"height_mm": 3000, "width_mm": 1990, "thickness_mm": 300, "joint_mm": 10,
+                              "pile_spacing_mm": 4000},
+                 "density_kg_m3": 2400, "soil": {"spt_n": 10, "friction_angle_deg": None},
+                 "pile": {"section": "H-350x350x12x19", "embedment_mm": None},
+                 "concrete_strength_mpa": None, "rebar_strength_mpa": None, "code_edition": None}
+
+
+def test_gate_always_hold_and_approve_blocked(tmp_path):
+    """모든 결과는 HOLD, 승인 출력은 항상 차단. 계산서에 HOLD 시트, 도면에 HOLD 주기, DXF는 AC1015 + 감사."""
+    from openpyxl import load_workbook
+    from drawmatch.gate import approve
+    s = run_project("lwall", {}, tmp_path, preview=False)
+    g = s["gate"]
+    assert g["status"] == "HOLD" and g["approval_allowed"] is False and "시공 사용 금지" in g["stamp"]
+    assert any("현장값 미확인" in x for x in g["input_hold"]) and g["limitations"] and g["verify"]
+    with pytest.raises(RuntimeError, match="승인 출력 차단"):
+        approve(s)
+    wb = load_workbook(tmp_path / s["files"]["calc_xlsx"])
+    assert "HOLD" in wb.sheetnames and any("HOLD" in str(c.value) for row in wb.worksheets[0].iter_rows() for c in row)
+    assert s["dxf_check"]["ok"] and s["dxf_check"]["version"] == "AC1015" and s["dxf_check"]["codepage"] == "ANSI_949"
+    doc = ezdxf.readfile(tmp_path / s["files"]["dxf"])
+    assert doc.dxfversion == "AC1015"
+    assert any("HOLD" in e.dxf.text for e in doc.modelspace().query("TEXT"))
+
+
+def test_verify_dxf_detects_broken_file(tmp_path):
+    from drawmatch.drawing.generate import verify_dxf
+    bad = tmp_path / "bad.dxf"
+    bad.write_text("0\nSECTION\n2\nENTITIES\n", "utf-8")
+    r = verify_dxf(bad)
+    assert r["ok"] is False and r["version"] is None
+
+
+def test_design_input_json_nulls_go_to_hold(tmp_path):
+    """스타터 양식 JSON: mm→m, 밀도→단위중량, null은 기본값 예비 계산 + HOLD, N값만으로 φ 확정 금지, 미사용 항목 보고."""
+    from drawmatch.design_input import from_design_input
+    kind, p, info = from_design_input(STARTER_INPUT)
+    assert kind == "vwall" and (p["H"], p["tp"], p["spacing"], p["N"]) == (3.0, 0.3, 4.0, 10.0)
+    assert p["pile"] == "H-350x350x12x19" and p["gamma_c"] == pytest.approx(23.54, abs=0.01)
+    assert p["phi"] is None and p["De"] is None and p["fck"] is None and p["project"] == "IH-DEMO REV00"
+    assert info["unused"] == ["geometry.width_mm", "geometry.joint_mm"]
+    s = run_project(kind, p, tmp_path, preview=False)
+    hold = "\n".join(s["gate"]["input_hold"])
+    assert "기본값 6.0 으로 예비 계산: H-PILE 근입깊이" in hold and "N값만으로" in hold and "code_edition" in hold
+    assert s["calc"]["inputs"]["pile"] == "H-350x350x12x19"
+    # 알 수 없는 형식은 거부
+    with pytest.raises(ValueError, match="알 수 없는 구조물 type"):
+        from_design_input(dict(STARTER_INPUT, type="BRIDGE"))
+
+
+def test_design_input_cli_and_api(tmp_path):
+    from fastapi.testclient import TestClient
+    from drawmatch.cli import main
+    from drawmatch.web import app as appmod
+    f = tmp_path / "in.json"
+    f.write_text(json.dumps(STARTER_INPUT), "utf-8")
+    assert main(["run", "--params", str(f), "--out", str(tmp_path / "o"), "--no-preview"]) in (None, 0)
+    assert list((tmp_path / "o").glob("직벽식옹벽_*.dxf"))
+    appmod.PROJECTS = tmp_path / "p"
+    r = TestClient(appmod.app).post("/api/run", json={"design_input": STARTER_INPUT}).json()
+    assert r["kind"] == "vwall" and r["gate"]["status"] == "HOLD"
+
+
+def test_lessons_spaced_repetition_and_drill(tmp_path):
+    """오류 사례: 과거 오인식으로 시작, 간격 반복(맞힘 3→7일, 틀림 1일), 재발 연습, 라벨 학습·자동 수정 자동 기록."""
+    from drawmatch import lessons as L
+    from drawmatch.importer import learn_alias
+    assert {x["id"] for x in L.load()} >= {"imp-rebar-h", "imp-load-table", "geo-n-only"}
+    assert all(d["ok"] for d in L.drill())                       # 과거 오인식이 재발하지 않는다
+    x = L.review("imp-rebar-h", True, today="2026-01-01")
+    assert x["next_review"] == "2026-01-04"
+    x = L.review("imp-rebar-h", True, today="2026-01-04")
+    assert x["next_review"] == "2026-01-11"
+    x = L.review("imp-rebar-h", False, today="2026-01-11")
+    assert x["level"] == 0 and x["next_review"] == "2026-01-12"
+    assert "imp-rebar-h" not in {d["id"] for d in L.due(today="2026-01-11")}
+    # 재발 검출: 기대값을 틀리게 바꾼 사례는 X
+    ls = L.load()
+    ls[0]["probe"]["expect"]["H"] = 13.0
+    L.save(ls)
+    assert not next(d for d in L.drill() if d["id"] == ls[0]["id"])["ok"]
+    learn_alias("벽 높이(m)", "H", "lwall")
+    assert any(x["source"] == "learn_alias" and x["answer"] == "H" for x in L.load())
+    run_project("lwall", {"H": 6.0, "B": 2.0}, tmp_path / "rv", preview=False, auto_fix=True)
+    rv = [x for x in L.load() if x.get("source") == "revise"]
+    assert rv and rv[0]["category"] == "계산" and "N.G" in rv[0]["case"]
+    run_project("lwall", {"H": 6.0, "B": 2.0}, tmp_path / "rv2", preview=False, auto_fix=True)
+    assert len([x for x in L.load() if x.get("source") == "revise"]) == 1           # 같은 N.G → 재발 1건
+    from drawmatch.cli import main
+    assert main(["lessons", "--drill"]) == 1                                    # 재발 있으면 종료코드 1
